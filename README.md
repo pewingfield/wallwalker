@@ -17,14 +17,19 @@ below).
 | `mtg_wallpapers.py` | Downloads Scryfall's unique-artwork bulk data, renders one wallpaper per card (art + blurred/color/black background fill, set-symbol and mana-cost overlay), writes `manifest.js` |
 | `rotation_overrides.py` | Per-card manual rotation fixes for art Scryfall itself stores mis-oriented - see its docstring |
 | `index.html` | The slideshow page: cross-fades images, samples dominant colors, and (today) pushes them to Wallpaper Engine's LED plugin for RGB sync |
+| `serve_wallpapers.py` | Tiny loopback-only HTTP server (port 8765) that serves the rendered wallpaper folder to `index.html` |
+| `serve_wallpapers.bat` | Launches `serve_wallpapers.py` headless via `pythonw`; what the at-logon scheduled task runs |
+| `update.bat` | Runs `mtg_wallpapers.py`; what the weekly scheduled task runs |
+| `register-task.ps1` | Registers the weekly Windows Scheduled Task that runs `update.bat` |
+| `register-serve-task.ps1` | Registers the at-logon Scheduled Task that runs `serve_wallpapers.bat` |
 | `tools/audit_art_rotations.py` | Batch-checks art_series cards' orientation against a known-good sibling printing |
 | `tools/uncertain_rotations_needing_visual_check.py` | Historical record of the rotation cases the audit tool couldn't call automatically |
-| `scripts/register-task.ps1` | Registers the weekly Windows Scheduled Task that refreshes the wallpaper folder |
-| `scripts/register-serve-task.ps1` | Registers the at-logon Scheduled Task that starts the loopback HTTP server |
+| `tools/rotation_audit_log.csv` | Full per-card score log from the last audit run |
 
-**Not yet in this repo:** `update.bat` and `serve_wallpapers.bat`/`.py` (referenced
-by the two `scripts/register-*.ps1` files) - still need to be pulled in from
-the machine that runs this.
+`update.bat`, `serve_wallpapers.bat`/`.py`, and the two `register-*.ps1`
+scripts all resolve each other by relative path (`%~dp0`/`$PSScriptRoot`), so
+they - and `mtg_wallpapers.py` - need to stay in the same flat folder; that's
+why they're at repo root rather than split into a `scripts/` folder.
 
 ## Setup
 
@@ -32,12 +37,12 @@ the machine that runs this.
 2. Run `python mtg_wallpapers.py` once to download Scryfall's bulk data and
    render the wallpaper set. Output goes to `%MTG_WALLPAPER_DIR%\wallpapers`
    (defaults to `C:\MTGWallpapers` on Windows if that env var isn't set).
-3. Serve the output folder over loopback HTTP on port 8765 (via
-   `serve_wallpapers.bat`, once it's added here) and open `index.html` -
-   either as a Wallpaper Engine wallpaper, or directly in a browser to
-   preview the slideshow.
-4. Register the two scheduled tasks in `scripts/` if you want weekly
-   refreshes and server auto-start.
+3. Serve the output folder over loopback HTTP on port 8765
+   (`serve_wallpapers.bat`) and open `index.html` - either as a Wallpaper
+   Engine wallpaper, or directly in a browser to preview the slideshow.
+4. Run `register-task.ps1` and `register-serve-task.ps1` in PowerShell if
+   you want weekly refreshes and server auto-start registered as Windows
+   Scheduled Tasks.
 
 Settings live as plain constants in the "Configuration" section near the top
 of `mtg_wallpapers.py` (canvas size, fill style, etc.) - edit them directly.

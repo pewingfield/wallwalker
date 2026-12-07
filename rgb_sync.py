@@ -22,6 +22,7 @@ waiting out a heartbeat timeout. stop() is always safe to call, even if
 start() only partly succeeded (e.g. OpenRGB running but Synapse isn't) -
 never leaves a device half-claimed.
 """
+import copy
 import json
 import logging
 import threading
@@ -93,6 +94,9 @@ class OpenRGBBackend:
         self.status = "off"
         self.exclude = None        # predicate(device) -> True to leave a device alone (set by RgbSync)
         self.mode_overrides = {}   # {device name: mode}, see choose_mode
+        # OpenRGB profile loaded on release, if it exists - see stop().
+        self.off_profile = "MTG Wallpapers Off"
+        self._saved_colors = {}
 
     def _connect(self):
         return OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
@@ -160,11 +164,16 @@ class OpenRGBBackend:
                 log.warning("OpenRGB: %s has no Direct or Static mode - leaving it alone", device.name)
                 continue
             try:
-                self._saved_modes[device.id] = device.active_mode
+                # The whole mode (with its own colors, for mode-specific
+                # modes) plus the per-LED colors - restoring only the mode
+                # index brings a Static mode back with default colors.
+                self._saved_modes[device.id] = copy.deepcopy(device.modes[device.active_mode])
+                self._saved_colors[device.id] = list(device.colors)
                 device.set_mode(target)
                 claimed += 1
             except Exception as exc:
                 self._saved_modes.pop(device.id, None)
+                self._saved_colors.pop(device.id, None)
                 log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
                 continue
             log.info("OpenRGB: %s -> %s mode", device.name, target)
@@ -185,22 +194,56 @@ class OpenRGBBackend:
             except Exception as exc:
                 log.debug("OpenRGB push failed for %s: %s", device.name, exc)
 
+    def _load_off_profile(self):
+        """True if an OpenRGB profile named off_profile exists and loaded.
+        This is the reliable way to hand lighting back: OpenRGB can only
+        restore what it read from each device at claim time, and many
+        controllers don't report the effect their vendor software (MSI
+        Center, iCUE, ...) set - restoring that read-back state is what
+        turned the case lights off and the RAM white on the first try."""
+        if not self.off_profile:
+            return False
+        try:
+            self.client.update_profiles()
+            names = [getattr(p, "name", p) for p in (self.client.profiles or [])]
+        except Exception as exc:
+            log.debug("OpenRGB: couldn't list profiles: %s", exc)
+            return False
+        if self.off_profile not in names:
+            log.info("OpenRGB: no %r profile - restoring each device's read-back state instead. For a "
+                     "dependable 'sync off' look, set your lighting in OpenRGB and save it as that profile.",
+                     self.off_profile)
+            return False
+        try:
+            self.client.load_profile(self.off_profile)
+            log.info("OpenRGB: loaded the %r profile", self.off_profile)
+            return True
+        except Exception as exc:
+            log.warning("OpenRGB: couldn't load the %r profile: %s", self.off_profile, exc)
+            return False
+
     def stop(self):
         if not self.client:
             return
-        for device in self.client.devices:
-            try:
-                mode_id = self._saved_modes.get(device.id)
-                if mode_id is not None:
-                    device.set_mode(mode_id)
-            except Exception as exc:
-                log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
+        if not self._load_off_profile():
+            for device in self.client.devices:
+                mode = self._saved_modes.get(device.id)
+                if mode is None:
+                    continue
+                try:
+                    device.set_mode(mode)
+                    colors = self._saved_colors.get(device.id)
+                    if colors and len(colors) == len(device.leds):
+                        device.set_colors(colors)
+                except Exception as exc:
+                    log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
         try:
             self.client.disconnect()
         except Exception:
             pass
         self.client = None
         self._saved_modes = {}
+        self._saved_colors = {}
         self.status = "off"
         log.info("OpenRGB: released devices")
 
@@ -234,8 +277,15 @@ class RazerChromaBackend:
         self.base_url = base_url
         self.session_uri = None
         self._heartbeat_timer = None
+        self._heartbeat_stop = threading.Event()
         self._ready_at = 0.0
         self.status = "off"
+        # How to hand Razer lighting back to Synapse on release:
+        #   "delete"           - close the session (the documented way)
+        #   "none_then_delete" - send CHROMA_NONE to every device first, then
+        #                        close; for Synapse versions that keep showing
+        #                        an app's last frame after it disconnects
+        self.release = "delete"
 
     @staticmethod
     def _request(url, payload, method="POST"):
@@ -268,17 +318,21 @@ class RazerChromaBackend:
         return bool(self.session_uri)
 
     def _start_heartbeat(self):
-        def beat():
-            if not self.session_uri:
-                return
-            try:
-                self._request(f"{self.session_uri}/heartbeat", {}, method="PUT")
-            except Exception as exc:
-                log.debug("Razer heartbeat failed: %s", exc)
-            self._heartbeat_timer = threading.Timer(1.0, beat)
-            self._heartbeat_timer.daemon = True
-            self._heartbeat_timer.start()
-        beat()
+        """A dedicated loop with a stop Event. The previous self-rescheduling
+        Timer could re-arm itself after stop() cancelled it (if a beat was
+        mid-request at the time), keeping a released session alive."""
+        self._heartbeat_stop.clear()
+        uri = self.session_uri
+
+        def loop():
+            while not self._heartbeat_stop.wait(1.0):
+                try:
+                    self._request(f"{uri}/heartbeat", {}, method="PUT")
+                except Exception as exc:
+                    log.debug("Razer heartbeat failed: %s", exc)
+
+        self._heartbeat_timer = threading.Thread(target=loop, daemon=True, name="razer_heartbeat")
+        self._heartbeat_timer.start()
 
     def push(self, rgb):
         if not self.session_uri:
@@ -299,18 +353,27 @@ class RazerChromaBackend:
                 log.debug("Razer push failed for %s: %s", endpoint, exc)
 
     def stop(self):
+        self._heartbeat_stop.set()
         if self._heartbeat_timer:
-            self._heartbeat_timer.cancel()
+            self._heartbeat_timer.join(timeout=4)
             self._heartbeat_timer = None
         if self.session_uri:
+            if self.release == "none_then_delete":
+                for endpoint in self.ENDPOINTS:
+                    try:
+                        self._request(f"{self.session_uri}/{endpoint}", {"effect": "CHROMA_NONE"}, method="PUT")
+                    except Exception as exc:
+                        log.debug("Razer CHROMA_NONE failed for %s: %s", endpoint, exc)
             try:
                 req = urllib.request.Request(self.session_uri, method="DELETE")
-                urllib.request.urlopen(req, timeout=2)
-            except Exception:
-                pass
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    body = resp.read().decode(errors="replace")
+                log.info("Razer Chroma: session closed (%s, release=%s): %s", resp.status, self.release, body)
+            except Exception as exc:
+                log.warning("Razer Chroma: closing the session failed (%s) - Synapse will drop it when "
+                            "the heartbeat lapses", exc)
         self.session_uri = None
         self.status = "off"
-        log.info("Razer Chroma: session closed")
 
 
 class RgbSync:

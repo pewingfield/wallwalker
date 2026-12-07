@@ -1,5 +1,6 @@
 """rgb_sync.py tests against fake backends/devices - no OpenRGB, Synapse
 or hardware needed."""
+import time
 import types
 
 import pytest
@@ -65,14 +66,20 @@ class _Device:
         self.id, self.name, self.active_mode = id_, name, active
         self.type = type_
         self.metadata = types.SimpleNamespace(vendor=vendor)
+        self.leds = [object(), object()]
+        self.colors = [(9, 9, 9), (8, 8, 8)]  # what OpenRGB read back at claim time
+        self.restored_colors = None
         self.modes = [types.SimpleNamespace(name=m) for m in modes]
-        self.mode_calls, self.colors = [], []
+        self.mode_calls, self.pushed = [], []
 
     def set_mode(self, mode):
         self.mode_calls.append(mode)
 
     def set_color(self, color):
-        self.colors.append(color)
+        self.pushed.append(color)
+
+    def set_colors(self, colors):
+        self.restored_colors = colors
 
 
 def _openrgb_with(monkeypatch, devices, **kwargs):
@@ -94,10 +101,12 @@ def test_openrgb_prefers_direct_falls_back_to_static_skips_neither(monkeypatch):
     assert ram.mode_calls == ["direct"] and fans.mode_calls == ["static"] and odd.mode_calls == []
 
     backend.push((10, 20, 30))
-    assert ram.colors == [(10, 20, 30)] and fans.colors == [(10, 20, 30)] and odd.colors == []
+    assert ram.pushed == [(10, 20, 30)] and fans.pushed == [(10, 20, 30)] and odd.pushed == []
 
     backend.stop()
-    assert ram.mode_calls[-1] == 2 and fans.mode_calls[-1] == 1  # original modes restored
+    # Original modes restored (as whole mode objects) along with the colors read at claim time.
+    assert ram.mode_calls[-1].name == "Rainbow" and fans.mode_calls[-1].name == "Breathing"
+    assert ram.restored_colors == [(9, 9, 9), (8, 8, 8)]
     assert odd.mode_calls == []
 
 
@@ -271,5 +280,71 @@ def test_openrgb_excluded_devices_are_never_touched(monkeypatch):
     backend.start()
     backend.push((5, 5, 5))
     backend.stop()
-    assert razer.mode_calls == [] and razer.colors == []
-    assert ram.colors == [(5, 5, 5)]
+    assert razer.mode_calls == [] and razer.pushed == []
+    assert ram.pushed == [(5, 5, 5)]
+
+
+
+def test_openrgb_release_prefers_off_profile(monkeypatch):
+    ram = _Device(0, "Corsair Vengeance RGB DDR5", ["Direct", "Rainbow"], active=1)
+    backend = _openrgb_with(monkeypatch, [ram])
+    loaded = []
+    backend.start()
+    client = backend.client
+    client.profiles = [types.SimpleNamespace(name="Gaming"), types.SimpleNamespace(name="MTG Wallpapers Off")]
+    client.update_profiles = lambda: None
+    client.load_profile = loaded.append
+    backend.stop()
+    assert loaded == ["MTG Wallpapers Off"]
+    assert ram.mode_calls == ["direct"]  # no per-device restore when the profile handled it
+
+
+def test_openrgb_release_falls_back_when_profile_missing(monkeypatch):
+    ram = _Device(0, "Corsair Vengeance RGB DDR5", ["Direct", "Rainbow"], active=1)
+    backend = _openrgb_with(monkeypatch, [ram])
+    backend.start()
+    backend.client.profiles = [types.SimpleNamespace(name="Gaming")]
+    backend.client.update_profiles = lambda: None
+    backend.client.load_profile = lambda name: pytest.fail("should not load a missing profile")
+    backend.stop()
+    assert ram.mode_calls[-1].name == "Rainbow"
+
+
+@pytest.mark.parametrize("release, expect_none", [("delete", False), ("none_then_delete", True)])
+def test_razer_release_modes(monkeypatch, release, expect_none):
+    sent = []
+    backend = rgb_sync.RazerChromaBackend()
+    backend.session_uri = "http://localhost:55555/chromasdk"
+    backend.release = release
+    monkeypatch.setattr(backend, "_request", lambda url, payload, method="POST": sent.append((method, payload)) or {})
+
+    class Resp:
+        status = 200
+        def read(self):
+            return b'{"result":0}'
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    deletes = []
+    monkeypatch.setattr(rgb_sync.urllib.request, "urlopen", lambda req, timeout=0: deletes.append(req.get_method()) or Resp())
+    backend.stop()
+    nones = [p for m, p in sent if p.get("effect") == "CHROMA_NONE"]
+    assert bool(nones) is expect_none
+    assert deletes == ["DELETE"] and backend.session_uri is None
+
+
+def test_razer_heartbeat_stops_for_good(monkeypatch):
+    beats = []
+    backend = rgb_sync.RazerChromaBackend()
+    backend.session_uri = "http://localhost:1/chromasdk"
+    monkeypatch.setattr(backend, "_request", lambda url, payload, method="POST": beats.append(url) or {})
+    monkeypatch.setattr(rgb_sync.urllib.request, "urlopen", lambda req, timeout=0: (_ for _ in ()).throw(OSError("closed")))
+    backend._heartbeat_stop.wait = lambda timeout: backend._heartbeat_stop.is_set() or (time.sleep(0.01) or False)
+    backend._start_heartbeat()
+    time.sleep(0.05)
+    backend.stop()
+    count = len(beats)
+    time.sleep(0.05)
+    assert count > 0 and len(beats) == count  # no beats after stop()

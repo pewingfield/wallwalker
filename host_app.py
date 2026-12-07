@@ -74,7 +74,19 @@ DEFAULTS = {
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
+    "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
+    "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
 }
+
+
+def configure_rgb(rgb, cfg):
+    """Copies the RGB-related settings onto the backends. Plain attribute
+    writes, safe from any thread; they take effect the next time sync is
+    claimed or released."""
+    rgb.razer_via = cfg.get("razer_via", "auto")
+    rgb.openrgb.mode_overrides = cfg.get("openrgb_modes") or {}
+    rgb.openrgb.off_profile = cfg.get("openrgb_off_profile", "MTG Wallpapers Off")
+    rgb.razer.release = cfg.get("razer_release", "delete")
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
 UI_ACTIONS = queue.Queue()
@@ -908,6 +920,12 @@ class MonitorWindow:
         interval_ms = max(1, int(self.cfg.get("interval_seconds", 60))) * 1000
         self.after_id = self.win.after(interval_ms, self.tick)
 
+    def push_current_color(self):
+        if self.is_primary and self.current_img is not None:
+            colors = dominant_colors(self.current_img)
+            if colors:
+                self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
+
     def skip_now(self):
         """Advances immediately, even while paused."""
         if self.after_id is not None:
@@ -937,8 +955,8 @@ def main():
         log.info("No %s - using built-in defaults (install.ps1 creates one).", CONFIG_PATH.name)
 
     cfg = read_config()
-    rgb = rgb_sync.RgbSync(openrgb_launcher=launch_openrgb, razer_via=cfg.get("razer_via", "auto"))
-    rgb.openrgb.mode_overrides = cfg.get("openrgb_modes") or {}
+    rgb = rgb_sync.RgbSync(openrgb_launcher=launch_openrgb)
+    configure_rgb(rgb, cfg)
     rgb_worker = RgbWorker(rgb, on_status=lambda st, enabled: UI_ACTIONS.put(("rgb_status", st, enabled)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
 
@@ -992,10 +1010,14 @@ def main():
         state["cfg"] = new_cfg
         for w in windows:
             w.cfg = new_cfg
-        # Plain attribute writes; they take effect the next time sync is claimed.
-        rgb.razer_via = new_cfg.get("razer_via", "auto")
-        rgb.openrgb.mode_overrides = new_cfg.get("openrgb_modes") or {}
-        rgb_worker.set_enabled(new_cfg.get("rgb_override_enabled", False))
+        configure_rgb(rgb, new_cfg)
+        enabled = new_cfg.get("rgb_override_enabled", False)
+        rgb_worker.set_enabled(enabled)
+        if enabled:
+            # Color the lights from the card already on screen now, rather
+            # than at the next rotation (up to interval_seconds away).
+            for w in windows:
+                w.push_current_color()
 
     def handle(action):
         name = action[0]
@@ -1084,7 +1106,7 @@ def main():
         root.after(150, heartbeat)
 
     heartbeat()
-    rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))
+    rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
     root.after(300, lambda: pin_all(windows, cfg.get("pin_strategy", "auto")))
     for w in windows:
         w.win.after(500 + w.index * MONITOR_STAGGER_MS, w.tick)

@@ -93,6 +93,16 @@ motherboards in Static mode and everything else in Direct mode; if a
 device stays dark, `"openrgb_modes": {"<name as shown in OpenRGB>": "static"}`
 (or `"direct"`) overrides it.
 
+**What your lights do when sync turns off:** OpenRGB can only restore what
+it read from each device when sync took over, and many controllers don't
+report what their vendor software (MSI Center, iCUE, ...) had set, so the
+restore can come back wrong (off, or plain white). For a dependable resting
+look, set your fans/RAM/case how you want them in OpenRGB and save it as a
+profile named **MTG Wallpapers Off** (or change `openrgb_off_profile`); the
+host loads it every time sync turns off. Razer goes back to Synapse when
+the Chroma session closes; if your Synapse version leaves the last color
+showing, try `"razer_release": "none_then_delete"`.
+
 If a backend isn't reachable when you turn sync on, a tray notification
 says which and why. iCUE or L-Connect running alongside OpenRGB can fight
 it for the same hardware while sync is on; if lights flicker, close them.

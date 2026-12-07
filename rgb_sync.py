@@ -25,7 +25,7 @@ never leaves a device half-claimed.
 import json
 import logging
 import threading
-import urllib.error
+import time
 import urllib.request
 
 log = logging.getLogger("rgb_sync")
@@ -69,13 +69,24 @@ class OpenRGBBackend:
 
         claimed = 0
         for device in self.client.devices:
+            # "Direct" is OpenRGB's per-LED software-control mode and the
+            # right one where it exists; some controllers only offer
+            # "Static", which takes a single color just as well for our
+            # purposes. A device with neither can't be driven - skip it.
+            mode_names = {m.name.lower() for m in device.modes}
+            target = next((m for m in ("direct", "static") if m in mode_names), None)
+            if target is None:
+                log.warning("OpenRGB: %s has no Direct or Static mode - leaving it alone", device.name)
+                continue
             try:
                 self._saved_modes[device.id] = device.active_mode
-                device.set_mode("Direct")
+                device.set_mode(target)
                 claimed += 1
             except Exception as exc:
-                log.warning("Could not switch %s to Direct mode: %s", device.name, exc)
-        log.info("OpenRGB: claimed %d of %d device(s)", claimed, len(self.client.devices))
+                self._saved_modes.pop(device.id, None)
+                log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
+        log.info("OpenRGB: claimed %d of %d device(s): %s", claimed, len(self.client.devices),
+                 ", ".join(d.name for d in self.client.devices if d.id in self._saved_modes))
         return claimed > 0
 
     def push(self, rgb):
@@ -83,6 +94,8 @@ class OpenRGBBackend:
             return
         color = RGBColor(*rgb)
         for device in self.client.devices:
+            if device.id not in self._saved_modes:
+                continue  # not claimed in start()
             try:
                 device.set_color(color)
             except Exception as exc:
@@ -116,21 +129,30 @@ class RazerChromaBackend:
     process hands Razer back within a second or two, no extra
     bookkeeping required."""
 
+    # Device endpoints a CHROMA_STATIC effect goes to. "chromalink" covers
+    # third-party gear that joins Razer's ecosystem through Chroma Connect.
+    ENDPOINTS = ("keyboard", "mouse", "mousepad", "headset", "keypad", "chromalink")
+
     APP_INFO = {
         "title": "MTG Wallpapers",
         "description": "Ambient color sync from the MTG wallpaper slideshow",
         "author": {"name": "Phil Wingfield", "contact": ""},
-        "device_supported": ["keyboard", "mouse", "mousepad", "headset", "keypad", "chromalink"],
+        "device_supported": list(ENDPOINTS),
         "category": "application",
     }
+
+    # A freshly registered session ignores effects for a moment while
+    # Synapse wires it up; pushes wait out this much time after start().
+    SESSION_SETTLE_SECONDS = 1.5
 
     def __init__(self, base_url=RAZER_CHROMA_BASE):
         self.base_url = base_url
         self.session_uri = None
         self._heartbeat_timer = None
+        self._ready_at = 0.0
 
     @staticmethod
-    def _post(url, payload, method="POST"):
+    def _request(url, payload, method="POST"):
         data = json.dumps(payload).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
         with urllib.request.urlopen(req, timeout=3) as resp:
@@ -138,7 +160,7 @@ class RazerChromaBackend:
 
     def start(self):
         try:
-            resp = self._post(f"{self.base_url}/razer/chromasdk", self.APP_INFO)
+            resp = self._request(f"{self.base_url}/razer/chromasdk", self.APP_INFO)
             self.session_uri = resp.get("uri")
         except Exception as exc:
             log.warning("Could not reach the Razer Chroma SDK service (%s) - "
@@ -146,8 +168,9 @@ class RazerChromaBackend:
             self.session_uri = None
             return False
         if self.session_uri:
+            self._ready_at = time.monotonic() + self.SESSION_SETTLE_SECONDS
             self._start_heartbeat()
-            log.info("Razer Chroma: session opened")
+            log.info("Razer Chroma: session opened at %s", self.session_uri)
         return bool(self.session_uri)
 
     def _start_heartbeat(self):
@@ -155,7 +178,7 @@ class RazerChromaBackend:
             if not self.session_uri:
                 return
             try:
-                self._post(f"{self.session_uri}/heartbeat", {}, method="PUT")
+                self._request(f"{self.session_uri}/heartbeat", {}, method="PUT")
             except Exception as exc:
                 log.debug("Razer heartbeat failed: %s", exc)
             self._heartbeat_timer = threading.Timer(1.0, beat)
@@ -166,12 +189,18 @@ class RazerChromaBackend:
     def push(self, rgb):
         if not self.session_uri:
             return
+        wait = self._ready_at - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)  # runs on host_app's RGB worker thread, never the UI thread
         r, g, b = rgb
         color = r | (g << 8) | (b << 16)  # Chroma packs color as 0x00BBGGRR
         effect = {"effect": "CHROMA_STATIC", "param": {"color": color}}
-        for endpoint in ("keyboard", "mouse", "mousepad", "headset", "keypad"):
+        # PUT creates AND applies the effect. POST on these endpoints only
+        # pre-creates one and returns its id without showing it, which is
+        # why the earlier POST version could report success and change nothing.
+        for endpoint in self.ENDPOINTS:
             try:
-                self._post(f"{self.session_uri}/{endpoint}", effect)
+                self._request(f"{self.session_uri}/{endpoint}", effect, method="PUT")
             except Exception as exc:
                 log.debug("Razer push failed for %s: %s", endpoint, exc)
 

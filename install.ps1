@@ -38,17 +38,33 @@ $legacyTask = "MTG Wallpaper Server"
 $shortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "MTG Wallpapers.lnk"
 $configPath = Join-Path $here "host_config.json"
 $examplePath = Join-Path $here "host_config.example.json"
+$quitRequest = Join-Path $here "host_app.quit"
 $utf8NoBom = New-Object System.Text.UTF8Encoding $false
 
 function Step($msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan }
 
 function Stop-RunningHost {
-    $procs = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" |
-        Where-Object { $_.CommandLine -like "*host_app.py*" }
-    foreach ($p in $procs) {
-        Write-Host "  Stopping running host (PID $($p.ProcessId)) - use the tray's Quit next time so RGB devices get released cleanly."
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    # Graceful first: the host watches for host_app.quit and shuts down
+    # properly, handing the RGB devices back. A hard kill would leave
+    # OpenRGB devices stuck on the last color, so it's only the fallback.
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" |
+        Where-Object { $_.CommandLine -like "*host_app.py*" })
+    if ($procs.Count -eq 0) { return }
+    Write-Host "  Asking the running host to quit..."
+    New-Item -ItemType File -Path $quitRequest -Force | Out-Null
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+        $alive = @($procs | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+        if ($alive.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 500
     }
+    foreach ($p in $procs) {
+        if (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue) {
+            Write-Host "  It didn't exit in time - stopping PID $($p.ProcessId)" -ForegroundColor Yellow
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Remove-Item $quitRequest -ErrorAction SilentlyContinue
 }
 
 function Remove-TaskIfPresent($name) {
@@ -137,7 +153,18 @@ if (-not $WallpaperDir) {
     $ans = Read-Host "  Wallpaper image folder [$defaultDir]"
     $WallpaperDir = if ($ans) { $ans.Trim('"') } else { $defaultDir }
 }
-$WallpaperDir = [IO.Path]::GetFullPath($WallpaperDir)
+# Resolve against PowerShell's current folder ([IO.Path]::GetFullPath would
+# use .NET's working directory, which PowerShell doesn't keep in sync).
+$WallpaperDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WallpaperDir)
+
+# Pointing at the output root (C:\MTGWallpapers) instead of its
+# wallpapers\ subfolder is an easy slip - the host doesn't search
+# subfolders, so it would find nothing.
+$sub = Join-Path $WallpaperDir "wallpapers"
+if ((Split-Path $WallpaperDir -Leaf) -ne "wallpapers" -and (Test-Path -LiteralPath $sub)) {
+    Write-Host "  That folder has a 'wallpapers' subfolder - using $sub"
+    $WallpaperDir = $sub
+}
 
 # The renderer (mtg_wallpapers.py) writes to %MTG_WALLPAPER_DIR%\wallpapers,
 # so keep it pointed at the same place the host reads from, or the weekly
@@ -196,7 +223,9 @@ Step "Adding Start Menu shortcut"
 $iconPath = Join-Path $here "mtg_wallpapers.ico"
 Push-Location $here
 try {
-    & $python -c "import host_app; host_app.planeswalker_icon_image(256).save(r'$iconPath', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+    # The planeswalker symbol from the Mana font (cached by the renderer,
+    # downloaded if not), black or white to match the Windows theme.
+    & $python -c "import host_app as h; h.planeswalker_icon_image(256, light_background=h.taskbar_is_light()).save(r'$iconPath', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 } finally { Pop-Location }
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($shortcutPath)
@@ -212,7 +241,7 @@ Write-Host "  $shortcutPath"
 if (-not $NoStart) {
     Step "Starting the host"
     Start-ScheduledTask -TaskName $hostTask
-    Write-Host "  Look for the gold diamond icon in the system tray (it may be in the ^ overflow area)."
+    Write-Host "  Look for the planeswalker icon in the system tray (it may be in the ^ overflow area)."
 }
 
 Write-Host ""

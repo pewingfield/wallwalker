@@ -1,50 +1,28 @@
 #!/usr/bin/env python3
 """
-Standalone desktop host for the MTG wallpaper slideshow - replaces
-Wallpaper Engine entirely for this path (phases 2+3 of decoupling from
-it; see the project README). No browser or webview involved:
+Standalone desktop host for the MTG wallpaper slideshow - no Wallpaper
+Engine, no browser, no HTTP server.
 
-  - Picks wallpaper files directly off disk (reuses mtg_wallpapers.py's
-    own IMAGES_DIR - no HTTP server, no manifest.js, no loopback port
-    needed for this path at all).
-  - Cross-fades between images by alpha-blending PIL frames and pushing
-    each one into a plain Tkinter window - smooth transitions without a
-    Chromium/WebView2 dependency (an earlier version of this file used
-    pywebview + index.html for this; dropped in favor of this lighter
-    approach once OpenRGB/Chroma meant the color pipeline didn't need a
-    browser's canvas either).
-  - Samples each image's dominant colors directly in Python (the same
-    center-crop-and-bucket approach index.html's JS used, ported over)
-    and feeds them straight to rgb_sync.RgbSync() as a plain function
-    call - no JS bridge needed since there's no JS anymore.
-  - On Windows, opens one borderless window PER PHYSICAL MONITOR (each
-    cycling its own card independently, like Wallpaper Engine did) and
-    pins every one of them behind the desktop icons via the Progman/
-    WorkerW trick. Only the primary monitor's colors feed rgb_sync -
-    that's the "one card per screen, one screen drives the LEDs" split
-    Phil asked for.
+  - One borderless window per physical monitor, each cross-fading its own
+    card straight off disk (PIL frames blended into a Tkinter Label).
+  - Every window is pinned behind the desktop icons via the Progman /
+    WorkerW trick, with handling for both the classic layout and the one
+    Windows 11 24H2 introduced (WorkerW moved under Progman).
+  - The primary monitor's dominant color goes to rgb_sync (OpenRGB +
+    Razer Chroma) on a background worker, so a slow or hung RGB backend
+    can never stall the slideshow.
+  - A system tray icon (the planeswalker symbol, rendered from the Mana
+    font the renderer already uses for mana pips) with a right-click
+    menu: RGB sync toggle, pause, skip, open config/log, quit.
 
-index.html + serve_wallpapers.py are kept only for the legacy Wallpaper
-Engine path (see README) - this script doesn't use either, and OpenRGB/
-Chroma RGB sync (rgb_sync.py) currently only runs through this path; the
-WE path still only has WE's own (partial) LED plugin.
+Threading model: Tkinter owns the main thread. Anything arriving from
+another thread (tray clicks, config-file reloads) is put on UI_ACTIONS
+and executed by heartbeat() on the Tkinter thread. RGB calls go the other
+way, onto RgbWorker's thread.
 
-GUI parts (tkinter/ImageTk) are imported lazily, inside the functions
-that need them, specifically so the pure logic below (reading config,
-picking the next image, sampling colors, the saturation math) stays
-importable and unit-testable on a machine/sandbox with no display.
-
-Multi-monitor note: the first real-hardware test of this file (on a
-two-monitor Windows box) found that Tkinter's winfo_screenwidth/height
-only report the PRIMARY monitor's resolution on Windows, not the full
-virtual desktop - so the old single-window version was sized to cover
-only the primary screen, and when the Progman/WorkerW pin failed (also
-seen on that first run - some Windows builds don't spawn WorkerW on the
-first spawn message), that single window sat as a plain, always-on-top,
-undecorated window directly on top of everything on that monitor,
-including the taskbar. Both are fixed below: monitor geometry now comes
-straight from Win32's EnumDisplayMonitors (not Tkinter), and the WorkerW
-finder retries several times and sends the spawn message twice.
+GUI imports (tkinter, ImageTk) and Win32 calls are deferred into the
+functions that need them so the pure logic stays importable and testable
+on a machine with no display - see tests/.
 """
 import atexit
 import ctypes
@@ -53,6 +31,7 @@ import logging
 import os
 import queue
 import random
+import re
 import signal
 import sys
 import threading
@@ -65,11 +44,8 @@ try:
     import pystray
     _HAS_PYSTRAY = True
 except Exception:
-    # Not just ImportError: pystray's Linux (Xorg) backend tries to open a
-    # display connection at import time, which raises here too on a
-    # headless/no-display machine (this sandbox, or a CI run) - caught
-    # the same way so the pure-logic parts of this file stay importable
-    # and testable without a display, same as the tkinter imports below.
+    # Not just ImportError: pystray's Linux backend opens an X display at
+    # import time and raises on a headless machine (CI, the test suite).
     _HAS_PYSTRAY = False
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -77,8 +53,13 @@ log = logging.getLogger("host_app")
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "host_config.json"
+LOG_PATH = HERE / "host_app.log"
+# install.ps1 creates this to ask a running host to shut down cleanly
+# (releasing RGB devices) instead of killing it outright.
+QUIT_REQUEST_PATH = HERE / "host_app.quit"
 WINDOW_TITLE = "MTG Wallpaper Host"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+MONITOR_STAGGER_MS = 3000  # offset between monitors' rotations, so two full-screen crossfades never run at once
 
 DEFAULTS = {
     "wallpaper_dir": None,  # falls back to mtg_wallpapers.IMAGES_DIR if unset
@@ -90,12 +71,19 @@ DEFAULTS = {
     "led_saturationboost": 1.4,
 }
 
+# Cross-thread requests for the Tkinter thread - see the module docstring.
+UI_ACTIONS = queue.Queue()
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
 
 def read_config():
     cfg = dict(DEFAULTS)
     if CONFIG_PATH.exists():
-        # utf-8-sig: tolerates the BOM Notepad and PowerShell 5.1's
-        # Set-Content -Encoding UTF8 both add, which plain json.loads rejects.
+        # utf-8-sig: tolerates the BOM that Notepad and PowerShell 5.1's
+        # Set-Content -Encoding UTF8 add, which plain json.loads rejects.
         text = CONFIG_PATH.read_text(encoding="utf-8-sig")
         try:
             cfg.update(json.loads(text))
@@ -104,289 +92,15 @@ def read_config():
             bad_line = lines[exc.lineno - 1] if 0 < exc.lineno <= len(lines) else ""
             log.warning("Could not parse %s: %s | offending line %d: %r "
                         "(common cause: a Windows path with single backslashes - "
-                        'use "C:\\\\Users\\\\..." or "C:/Users/..." instead) - '
-                        "using defaults/last-good settings instead",
+                        'use "C:\\\\Users\\\\..." or "C:/Users/..." instead) - using defaults',
                         CONFIG_PATH.name, exc, exc.lineno, bad_line)
     return cfg
 
 
-def wallpaper_dir(cfg):
-    if cfg.get("wallpaper_dir"):
-        return Path(cfg["wallpaper_dir"])
-    import mtg_wallpapers  # reuse its MTG_WALLPAPER_DIR/IMAGES_DIR convention
-    return mtg_wallpapers.IMAGES_DIR
-
-
-def list_images(directory):
-    if not directory.exists():
-        return []
-    return [p for p in directory.iterdir() if p.suffix.lower() in IMAGE_EXTS]
-
-
-def pick_next(files, recent, shuffle):
-    """recent is mutated in place (a list used as a small ring buffer),
-    mirroring index.html's pickNextNotRecent - don't repeat the last 20
-    shown if shuffling, unless everything's been shown recently."""
-    if not files:
-        return None
-    if not shuffle:
-        return random.choice(files)
-    pool = [f for f in files if f not in recent] or files
-    choice = random.choice(pool)
-    recent.append(choice)
-    while len(recent) > 20:
-        recent.pop(0)
-    return choice
-
-
-def dominant_colors(img, max_colors=6):
-    """Same bucketing approach as index.html's sampleDominantColors: a
-    center 70% crop, downsample to 200x200, bucket by coarse RGB
-    (5 bits/channel), rank by pixel count, skip near-black pixels."""
-    small = img.convert("RGB").resize((200, 200))
-    w, h = small.size
-    cropped = small.crop((int(w * 0.15), int(h * 0.15), int(w * 0.85), int(h * 0.85)))
-    buckets = {}
-    # tobytes() instead of getdata() - getdata is deprecated (removed in
-    # Pillow 14) and this works the same across every Pillow version.
-    raw = cropped.tobytes()
-    for i in range(0, len(raw), 3):
-        r, g, b = raw[i], raw[i + 1], raw[i + 2]
-        if r + g + b < 90:
-            continue
-        key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5)
-        count, rs, gs, bs = buckets.get(key, (0, 0, 0, 0))
-        buckets[key] = (count + 1, rs + r, gs + g, bs + b)
-    ranked = sorted(buckets.values(), key=lambda v: v[0], reverse=True)[:max_colors]
-    return [(rs // c, gs // c, bs // c) for c, rs, gs, bs in ranked]
-
-
-def saturate(rgb, boost):
-    """Pull each channel away from the average (the desaturation point) -
-    same formula as index.html's saturate(), ported directly."""
-    if boost == 1.0:
-        return rgb
-    avg = sum(rgb) / 3
-    return tuple(max(0, min(255, round(avg + (v - avg) * boost))) for v in rgb)
-
-
-# ---------------------------------------------------------------------------
-# Win32 monitor enumeration + desktop pinning
-# ---------------------------------------------------------------------------
-
-def list_monitors():
-    """Every physical monitor's position/size in virtual-screen pixel
-    coordinates, straight from Win32 (EnumDisplayMonitors) rather than
-    Tkinter - winfo_screenwidth/height only reports the primary monitor
-    on Windows, which is what sized the old single-window version wrong.
-    Returns a list of dicts: {left, top, width, height, primary}."""
-    if sys.platform != "win32":
-        return [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
-
-    import ctypes.wintypes as wintypes
-
-    user32 = ctypes.windll.user32
-    MONITORINFOF_PRIMARY = 0x1
-
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", ctypes.c_ulong),
-            ("rcMonitor", wintypes.RECT),
-            ("rcWork", wintypes.RECT),
-            ("dwFlags", ctypes.c_ulong),
-        ]
-
-    monitors = []
-
-    MonitorEnumProc = ctypes.WINFUNCTYPE(
-        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM
-    )
-
-    def callback(hmonitor, hdc, rect, data):
-        info = MONITORINFO()
-        info.cbSize = ctypes.sizeof(MONITORINFO)
-        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
-            r = info.rcMonitor
-            monitors.append({
-                "left": r.left,
-                "top": r.top,
-                "width": r.right - r.left,
-                "height": r.bottom - r.top,
-                "primary": bool(info.dwFlags & MONITORINFOF_PRIMARY),
-            })
-        return 1
-
-    user32.EnumDisplayMonitors(0, 0, MonitorEnumProc(callback), 0)
-
-    if not monitors:
-        # Fallback: at least cover the primary monitor rather than crash.
-        monitors = [{
-            "left": 0, "top": 0,
-            "width": user32.GetSystemMetrics(0), "height": user32.GetSystemMetrics(1),
-            "primary": True,
-        }]
-    if not any(m["primary"] for m in monitors):
-        monitors[0]["primary"] = True  # belt-and-suspenders: always exactly one primary
-    return monitors
-
-
-def find_shared_workerw(attempts=8, delay_seconds=0.25):
-    """The one WorkerW window that spans the whole virtual desktop and
-    sits directly behind the desktop icons - every monitor's wallpaper
-    window gets reparented into this SAME window, just positioned over
-    its own monitor's slice of it. Some Windows builds don't spawn a
-    WorkerW on the first 0x052C message (this is what failed on the
-    first real-hardware test of this script), so this sends it twice
-    and retries the enumeration a few times before giving up."""
-    if sys.platform != "win32":
-        return None
-
-    user32 = ctypes.windll.user32
-    progman = user32.FindWindowW("Progman", None)
-    for _ in range(2):
-        user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0x0, 1000, None)
-
-    worker = [None]
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def enum_windows_callback(hwnd, lparam):
-        p = user32.FindWindowExW(hwnd, None, "SHELLDLL_DefView", None)
-        if p:
-            worker[0] = user32.FindWindowExW(None, hwnd, "WorkerW", None)
-        return True
-
-    for attempt in range(attempts):
-        worker[0] = None
-        user32.EnumWindows(enum_windows_callback, 0)
-        if worker[0]:
-            return worker[0]
-        time.sleep(delay_seconds)
-    return None
-
-
-def pin_window_to_worker(window_title, worker_hwnd, monitor):
-    """Reparents the window named window_title into worker_hwnd and
-    repositions it over its own monitor. Positions have to be converted
-    from virtual-screen coordinates to worker_hwnd's own coordinate
-    space (its origin is the virtual desktop's top-left corner, which
-    is negative when a monitor sits left of or above the primary)."""
-    user32 = ctypes.windll.user32
-    hwnd = user32.FindWindowW(None, window_title)
-    if not hwnd:
-        log.warning("Could not find window handle for %r - leaving as a normal window.", window_title)
-        return False
-
-    user32.SetParent(hwnd, worker_hwnd)
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
-    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
-    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
-    user32.MoveWindow(hwnd, monitor["left"] - vx, monitor["top"] - vy, monitor["width"], monitor["height"], True)
-    return True
-
-
-def pin_all_to_desktop(window_titles_and_monitors):
-    """window_titles_and_monitors: list of (title, monitor_dict) pairs,
-    one per MonitorWindow. Finds the shared WorkerW once, then pins
-    every window into it."""
-    if sys.platform != "win32":
-        log.info("Not on Windows - skipping desktop pinning; windows stay as normal windows.")
-        return
-
-    worker = find_shared_workerw()
-    if not worker:
-        log.warning("Could not find a WorkerW window after several attempts - leaving all windows as "
-                    "normal (topmost, undecorated) windows. This is the state that covered the taskbar "
-                    "last time; if you see that again, try closing and relaunching once Explorer has "
-                    "fully finished starting, or reboot - WorkerW is created by explorer.exe at logon "
-                    "and can occasionally be slow to show up.")
-        return
-
-    for title, monitor in window_titles_and_monitors:
-        pin_window_to_worker(title, worker, monitor)
-
-
-# ---------------------------------------------------------------------------
-# System tray applet
-# ---------------------------------------------------------------------------
-
-# Menu clicks arrive on pystray's own thread (its tray-icon event loop isn't
-# the same thread as Tkinter's, and Tkinter widgets/after() aren't safe to
-# touch from another thread). Every menu action just drops a tuple on this
-# queue instead of acting directly; main()'s heartbeat (already running
-# every 150ms on the Tkinter thread - see below) drains it and does the
-# actual work there.
-TRAY_ACTIONS = queue.Queue()
-
-
-def planeswalker_icon_image(size=64):
-    """A small original gold spark/gem glyph (diamond with a hollow
-    center and a dot) in the spirit of Magic's planeswalker iconography -
-    drawn with plain PIL shapes rather than reusing Wizards' or any
-    third party's actual trademarked symbol/font glyph, so there's
-    nothing to license or credit beyond what the README already covers.
-    Swap this out for a bundled .ico of your own if you'd rather use the
-    real thing."""
-    from PIL import Image, ImageDraw
-
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    cx, cy = size / 2, size / 2
-    outer, inner, spark = size * 0.46, size * 0.24, size * 0.07
-    gold = (212, 175, 55, 255)
-    draw.polygon([(cx, cy - outer), (cx + outer, cy), (cx, cy + outer), (cx - outer, cy)], fill=gold)
-    draw.polygon([(cx, cy - inner), (cx + inner, cy), (cx, cy + inner), (cx - inner, cy)], fill=(0, 0, 0, 0))
-    draw.ellipse([cx - spark, cy - spark, cx + spark, cy + spark], fill=gold)
-    return img
-
-
-def build_tray_icon(state):
-    """state is the shared dict main() builds (cfg/paused/rgb) - read
-    fresh on every menu open/click so the tray always reflects whatever
-    the Tkinter side most recently applied (config-file reload included)."""
-    menu = pystray.Menu(
-        pystray.MenuItem(
-            "RGB sync",
-            lambda icon, item: TRAY_ACTIONS.put(("toggle_rgb",)),
-            checked=lambda item: bool(state["cfg"].get("rgb_override_enabled", False)),
-        ),
-        pystray.MenuItem(
-            "Pause rotation",
-            lambda icon, item: TRAY_ACTIONS.put(("toggle_pause",)),
-            checked=lambda item: state["paused"],
-        ),
-        pystray.MenuItem("Skip to next card", lambda icon, item: TRAY_ACTIONS.put(("skip",))),
-        pystray.MenuItem("Open config file", lambda icon, item: TRAY_ACTIONS.put(("open_config",))),
-        pystray.MenuItem("Open log file", lambda icon, item: TRAY_ACTIONS.put(("open_log",))),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Quit", lambda icon, item: (TRAY_ACTIONS.put(("quit",)), icon.stop())),
-    )
-    return pystray.Icon("mtg_wallpapers", planeswalker_icon_image(), "MTG Wallpaper Host", menu)
-
-
-LOG_PATH = HERE / "host_app.log"
-
-
-def open_file(path):
-    if sys.platform == "win32":
-        os.startfile(path)  # noqa: S606 - deliberately opening the user's own file in their default app
-    else:
-        log.info("File is at %s - open it with your usual editor.", path)
-
-
-def open_config_file():
-    if not CONFIG_PATH.exists():
-        example = HERE / "host_config.example.json"
-        if example.exists():
-            CONFIG_PATH.write_text(example.read_text(encoding="utf-8-sig"), encoding="utf-8")
-    open_file(CONFIG_PATH)
-
-
 def save_config_value(key, value, current_cfg):
-    """Persists one setting (e.g. the tray's RGB toggle) to
-    host_config.json so it survives a restart. If the file on disk
-    doesn't parse, it's backed up to host_config.json.bak first rather
-    than silently overwritten - current_cfg (what's actually running)
-    is written in its place."""
+    """Persists one setting (the tray's RGB toggle) to host_config.json.
+    An unparsable file is backed up to host_config.json.bak first rather
+    than silently overwritten; current_cfg is written in its place."""
     data = None
     if CONFIG_PATH.exists():
         text = CONFIG_PATH.read_text(encoding="utf-8-sig")
@@ -402,31 +116,501 @@ def save_config_value(key, value, current_cfg):
     CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-_INSTANCE_MUTEX = None
+def watch_config(on_change, poll_seconds=5):
+    """Runs on its own thread; on_change must be thread-safe (main()
+    passes one that just enqueues onto UI_ACTIONS)."""
+    last_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else None
+    while True:
+        time.sleep(poll_seconds)
+        if not CONFIG_PATH.exists():
+            continue
+        mtime = CONFIG_PATH.stat().st_mtime
+        if mtime != last_mtime:
+            log.info("%s changed - reapplying settings", CONFIG_PATH.name)
+            on_change(read_config())
+        last_mtime = mtime
+
+
+# ---------------------------------------------------------------------------
+# Images and colors (pure logic)
+# ---------------------------------------------------------------------------
+
+def wallpaper_dir(cfg):
+    if cfg.get("wallpaper_dir"):
+        return Path(cfg["wallpaper_dir"])
+    import mtg_wallpapers  # reuse its MTG_WALLPAPER_DIR/IMAGES_DIR convention
+    return mtg_wallpapers.IMAGES_DIR
+
+
+def list_images(directory):
+    if not directory.exists():
+        return []
+    return [p for p in directory.iterdir() if p.suffix.lower() in IMAGE_EXTS]
+
+
+def pick_next(files, recent, shuffle, cursor=None):
+    """Shuffle on: random, and recent (mutated in place as a ring buffer)
+    keeps the last 20 shown from repeating unless everything has been
+    shown. Shuffle off: steps through the cards in filename order, like
+    index.html's pickNext; cursor is a one-item list holding the position."""
+    if not files:
+        return None
+    if not shuffle:
+        ordered = sorted(files)
+        cursor = cursor if cursor is not None else [-1]
+        cursor[0] = (cursor[0] + 1) % len(ordered)
+        return ordered[cursor[0]]
+    pool = [f for f in files if f not in recent] or files
+    choice = random.choice(pool)
+    recent.append(choice)
+    while len(recent) > 20:
+        recent.pop(0)
+    return choice
+
+
+def fit_to_screen(img, size):
+    """Scale to fit inside size without distortion, centered on black.
+    Letterboxing rather than cover-cropping, because the rendered
+    wallpapers carry overlays (name, artist, mana cost) near the edges
+    that a crop would cut off on a monitor with a different aspect."""
+    from PIL import Image, ImageOps
+
+    if img.size == tuple(size):
+        return img
+    fitted = ImageOps.contain(img, size, Image.LANCZOS)
+    if fitted.size == tuple(size):
+        return fitted
+    canvas = Image.new("RGB", size, (0, 0, 0))
+    canvas.paste(fitted, ((size[0] - fitted.width) // 2, (size[1] - fitted.height) // 2))
+    return canvas
+
+
+def dominant_colors(img, max_colors=6):
+    """Center 70% crop, downsample to 200x200, bucket by coarse RGB
+    (3 bits/channel), rank by pixel count, skip near-black - the same
+    approach as index.html's sampleDominantColors."""
+    small = img.convert("RGB").resize((200, 200))
+    w, h = small.size
+    cropped = small.crop((int(w * 0.15), int(h * 0.15), int(w * 0.85), int(h * 0.85)))
+    buckets = {}
+    raw = cropped.tobytes()  # not getdata(): deprecated, removed in Pillow 14
+    for i in range(0, len(raw), 3):
+        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+        if r + g + b < 90:
+            continue
+        key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5)
+        count, rs, gs, bs = buckets.get(key, (0, 0, 0, 0))
+        buckets[key] = (count + 1, rs + r, gs + g, bs + b)
+    ranked = sorted(buckets.values(), key=lambda v: v[0], reverse=True)[:max_colors]
+    return [(rs // c, gs // c, bs // c) for c, rs, gs, bs in ranked]
+
+
+def saturate(rgb, boost):
+    """Pull each channel away from the channel average - same formula as
+    index.html's saturate()."""
+    if boost == 1.0:
+        return rgb
+    avg = sum(rgb) / 3
+    return tuple(max(0, min(255, round(avg + (v - avg) * boost))) for v in rgb)
+
+
+# ---------------------------------------------------------------------------
+# Tray icon: the planeswalker symbol from the Mana font
+# ---------------------------------------------------------------------------
+
+# U+E623 is .ms-planeswalker in andrewgioia/mana's mana.css. Used only if
+# the CSS can't be read; the CSS lookup is authoritative.
+PLANESWALKER_CODEPOINT_FALLBACK = "\ue623"
+_PLANESWALKER_RE = re.compile(r'\.ms-planeswalker::before[^{]*\{\s*content:\s*"\\([0-9a-fA-F]+)"')
+
+
+def planeswalker_glyph(css_text):
+    """The rule is a comma-joined selector list (.ms-planeswalker::before,
+    .ms-watermark-planeswalker::before { ... }), which is exactly the kind
+    mtg_wallpapers._load_mana_map deliberately skips - hence its own regex."""
+    m = _PLANESWALKER_RE.search(css_text)
+    return chr(int(m.group(1), 16)) if m else PLANESWALKER_CODEPOINT_FALLBACK
+
+
+def mana_font_files():
+    """The renderer's cached Mana font + CSS (MTG_WALLPAPER_DIR\\.meta\\mana),
+    downloaded only if not cached yet. The host never forces a refresh -
+    the weekly render does that."""
+    import mtg_wallpapers
+
+    ttf, css = mtg_wallpapers.MANA_DIR / "mana.ttf", mtg_wallpapers.MANA_DIR / "mana.css"
+    if ttf.exists() and css.exists():
+        return ttf, css
+    return mtg_wallpapers._ensure_mana_assets()
+
+
+def taskbar_is_light():
+    """Windows' taskbar/tray theme (not the app theme): a white glyph
+    vanishes on a light taskbar and a black one on a dark taskbar."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 1
+    except OSError:
+        return False  # pre-1903 Windows, or the value isn't set: dark is the default
+
+
+def planeswalker_icon_image(size=64, light_background=False, font_files=None, supersample=4):
+    """The planeswalker glyph, scaled to fill the icon, black for a light
+    taskbar and white for a dark one. Falls back to a plain dot (and logs
+    why) only if the Mana font can't be found or downloaded."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    color = (0, 0, 0, 255) if light_background else (255, 255, 255, 255)
+    render = size * supersample
+    img = Image.new("RGBA", (render, render), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    try:
+        ttf, css = font_files or mana_font_files()
+        glyph = planeswalker_glyph(Path(css).read_text(encoding="utf-8"))
+        probe = ImageFont.truetype(str(ttf), render)
+        x0, y0, x1, y1 = draw.textbbox((0, 0), glyph, font=probe)
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError("planeswalker glyph rendered empty")
+        font = ImageFont.truetype(str(ttf), max(1, int(render * render * 0.94 / max(x1 - x0, y1 - y0))))
+        x0, y0, x1, y1 = draw.textbbox((0, 0), glyph, font=font)
+        draw.text(((render - (x1 - x0)) / 2 - x0, (render - (y1 - y0)) / 2 - y0), glyph, font=font, fill=color)
+    except Exception as exc:
+        log.warning("Could not render the planeswalker icon from the Mana font (%s) - "
+                    "using a plain placeholder until the font is cached", exc)
+        pad = render * 0.2
+        draw.ellipse([pad, pad, render - pad, render - pad], fill=color)
+    return img.resize((size, size), Image.LANCZOS)
+
+
+def build_tray_icon(state):
+    """state is main()'s shared dict. The checked= callables read it fresh
+    every time the menu opens; clicks only enqueue onto UI_ACTIONS."""
+    menu = pystray.Menu(
+        pystray.MenuItem(
+            "RGB sync",
+            lambda icon, item: UI_ACTIONS.put(("toggle_rgb",)),
+            checked=lambda item: bool(state["cfg"].get("rgb_override_enabled", False)),
+        ),
+        pystray.MenuItem(
+            "Pause rotation",
+            lambda icon, item: UI_ACTIONS.put(("toggle_pause",)),
+            checked=lambda item: state["paused"],
+        ),
+        pystray.MenuItem("Skip to next card", lambda icon, item: UI_ACTIONS.put(("skip",))),
+        pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
+        pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Quit", lambda icon, item: (UI_ACTIONS.put(("quit",)), icon.stop())),
+    )
+    image = planeswalker_icon_image(64, light_background=taskbar_is_light())
+    return pystray.Icon("mtg_wallpapers", image, WINDOW_TITLE, menu)
+
+
+def open_file(path):
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606 - the user's own file, in their default app
+    else:
+        log.info("File is at %s", path)
+
+
+def open_config_file():
+    if not CONFIG_PATH.exists():
+        example = HERE / "host_config.example.json"
+        if example.exists():
+            CONFIG_PATH.write_text(example.read_text(encoding="utf-8-sig"), encoding="utf-8")
+    open_file(CONFIG_PATH)
+
+
+# ---------------------------------------------------------------------------
+# RGB on its own thread
+# ---------------------------------------------------------------------------
+
+class RgbWorker:
+    """Runs every RgbSync call on one background thread, in order. Claiming
+    devices means network round-trips (OpenRGB's SDK server, Synapse's REST
+    service, each with multi-second timeouts); doing that on the Tkinter
+    thread would freeze the slideshow whenever a backend is slow or hung.
+    Queued pushes are coalesced - only the newest color matters."""
+
+    def __init__(self, rgb):
+        self.rgb = rgb
+        self._queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="rgb_worker")
+        self._thread.start()
+
+    def set_enabled(self, enabled):
+        self._queue.put(("enable", bool(enabled)))
+
+    def push(self, color):
+        self._queue.put(("push", color))
+
+    _STOP = object()
+
+    def _run(self):
+        pending = None
+        while True:
+            item, pending = (pending if pending is not None else self._queue.get()), None
+            if item is self._STOP:
+                return
+            kind, value = item
+            if kind == "push":
+                # Coalesce consecutive pushes down to the newest one. The
+                # first non-push item is held in `pending` and handled
+                # next, so nothing is ever reordered past an enable/disable.
+                while True:
+                    try:
+                        nxt = self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if nxt is not self._STOP and nxt[0] == "push":
+                        value = nxt[1]
+                    else:
+                        pending = nxt
+                        break
+            try:
+                if kind == "enable":
+                    self.rgb.set_enabled(value)
+                else:
+                    self.rgb.push(value)
+            except Exception:
+                log.exception("RGB %s failed", kind)
+
+    def close(self, timeout=8):
+        """Finish whatever's queued, then release the devices synchronously."""
+        self._queue.put(self._STOP)
+        self._thread.join(timeout)
+        self.rgb.set_enabled(False)
+
+
+# ---------------------------------------------------------------------------
+# Win32: DPI, monitors, desktop pinning
+# ---------------------------------------------------------------------------
+
+def enable_dpi_awareness():
+    """Must run before any window or monitor query. Without it, on a
+    scaled display (125%/150%) Windows hands back scaled-down monitor
+    coordinates and bitmap-stretches our windows, so wallpapers render
+    blurry and mixed-DPI multi-monitor setups get windows in the wrong
+    place. Per-monitor (v1) is what tkinter apps conventionally use."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()  # pre-8.1 fallback: system-DPI aware
+    except Exception:
+        pass
+
+
+_USER32 = None
+
+
+def _user32():
+    """user32 with argtypes/restype declared. ctypes' defaults pass and
+    return plain C ints, which truncates or overflows window handles on
+    64-bit Python."""
+    global _USER32
+    if _USER32 is not None:
+        return _USER32
+    from ctypes import wintypes as w
+
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+    u.FindWindowW.restype = w.HWND
+    u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
+    u.FindWindowExW.restype = w.HWND
+    u.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT,
+                                      ctypes.POINTER(ctypes.c_size_t)]
+    u.SendMessageTimeoutW.restype = w.LPARAM
+    u.WNDENUMPROC = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    u.EnumWindows.argtypes = [u.WNDENUMPROC, w.LPARAM]
+    u.EnumWindows.restype = w.BOOL
+    u.SetParent.argtypes = [w.HWND, w.HWND]
+    u.SetParent.restype = w.HWND
+    u.GetParent.argtypes = [w.HWND]
+    u.GetParent.restype = w.HWND
+    u.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
+    u.SetWindowPos.restype = w.BOOL
+    u.ScreenToClient.argtypes = [w.HWND, ctypes.POINTER(w.POINT)]
+    u.ScreenToClient.restype = w.BOOL
+    u.GetSystemMetrics.argtypes = [ctypes.c_int]
+    u.GetSystemMetrics.restype = ctypes.c_int
+    u.MONITORENUMPROC = ctypes.WINFUNCTYPE(w.BOOL, w.HMONITOR, w.HDC, ctypes.POINTER(w.RECT), w.LPARAM)
+    u.EnumDisplayMonitors.argtypes = [w.HDC, ctypes.POINTER(w.RECT), u.MONITORENUMPROC, w.LPARAM]
+    u.EnumDisplayMonitors.restype = w.BOOL
+    u.GetMonitorInfoW.argtypes = [w.HMONITOR, ctypes.c_void_p]
+    u.GetMonitorInfoW.restype = w.BOOL
+    _USER32 = u
+    return u
+
+
+def list_monitors():
+    """Every monitor's rectangle in virtual-screen pixels, from Win32 - not
+    Tkinter, whose winfo_screenwidth/height only describe the primary
+    monitor on Windows. Returns [{left, top, width, height, primary}]."""
+    if sys.platform != "win32":
+        return [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
+
+    from ctypes import wintypes as w
+
+    user32 = _user32()
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", w.DWORD), ("rcMonitor", w.RECT), ("rcWork", w.RECT), ("dwFlags", w.DWORD)]
+
+    monitors = []
+
+    def callback(hmonitor, hdc, rect, data):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            r = info.rcMonitor
+            monitors.append({"left": r.left, "top": r.top, "width": r.right - r.left,
+                             "height": r.bottom - r.top, "primary": bool(info.dwFlags & 1)})
+        return True
+
+    user32.EnumDisplayMonitors(None, None, user32.MONITORENUMPROC(callback), 0)
+    if not monitors:
+        monitors = [{"left": 0, "top": 0, "width": user32.GetSystemMetrics(0),
+                     "height": user32.GetSystemMetrics(1), "primary": True}]
+    if not any(m["primary"] for m in monitors):
+        monitors[0]["primary"] = True
+    # Primary first, then left-to-right, so window 0 is always the one
+    # driving RGB and the log reads in physical order.
+    monitors.sort(key=lambda m: (not m["primary"], m["left"], m["top"]))
+    return monitors
+
+
+def find_desktop_host(attempts=10, delay_seconds=0.3):
+    """The window to parent wallpaper windows into: a WorkerW that sits
+    behind the desktop icons. Returns (hwnd, layout) or (None, None).
+
+    0x052C asks Progman to split the desktop into an icon layer and a
+    wallpaper layer (WorkerW). Where that WorkerW ends up depends on the
+    Windows build:
+      - classic (Windows 10, Windows 11 before 24H2): a top-level WorkerW
+        directly behind the top-level window that holds SHELLDLL_DefView
+        (the icons);
+      - Windows 11 24H2+: a CHILD of Progman, alongside SHELLDLL_DefView.
+        Searching top-level windows only - what this used to do - can
+        never find it on these builds.
+    Both are tried on every attempt; explorer can be slow to create it
+    right after logon, hence the retries."""
+    user32 = _user32()
+    progman = user32.FindWindowW("Progman", None)
+    if not progman:
+        return None, None
+    result = ctypes.c_size_t()
+    # Both parameter forms are in the wild; different builds respond to
+    # one or the other, and the extra message is harmless.
+    user32.SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, 0, 1000, ctypes.byref(result))
+    user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0, 1000, ctypes.byref(result))
+
+    for _ in range(attempts):
+        found = []
+
+        def callback(hwnd, lparam):
+            if user32.FindWindowExW(hwnd, None, "SHELLDLL_DefView", None):
+                worker = user32.FindWindowExW(None, hwnd, "WorkerW", None)
+                if worker:
+                    found.append(worker)
+                    return False
+            return True
+
+        user32.EnumWindows(user32.WNDENUMPROC(callback), 0)
+        if found:
+            return found[0], "classic"
+
+        worker = user32.FindWindowExW(progman, None, "WorkerW", None)
+        if worker:
+            return worker, "24h2"
+        time.sleep(delay_seconds)
+    return None, None
+
+
+def pin_window(hwnd, host, layout, monitor):
+    """Reparents hwnd into host, positioned over its monitor. Positions
+    are converted to the host's client coordinates with ScreenToClient
+    rather than assumed (its origin is the virtual desktop's top-left,
+    which is negative when a monitor sits left of/above the primary).
+    Returns True only if the reparent verifiably took."""
+    from ctypes import wintypes as w
+
+    user32 = _user32()
+    HWND_BOTTOM = w.HWND(1)
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x1, 0x2, 0x10, 0x40
+
+    if layout == "24h2":
+        # Keep the wallpaper layer beneath the icon layer among Progman's
+        # children, so our windows can't end up drawing over the icons.
+        user32.SetWindowPos(host, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+
+    user32.SetParent(hwnd, host)
+    pt = w.POINT(monitor["left"], monitor["top"])
+    user32.ScreenToClient(host, ctypes.byref(pt))
+    user32.SetWindowPos(hwnd, HWND_BOTTOM, pt.x, pt.y, monitor["width"], monitor["height"],
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW)
+    return user32.GetParent(hwnd) == host
+
+
+def send_to_bottom(hwnd, monitor):
+    """Fallback when pinning fails: behind every other window instead of
+    on top of everything. Desktop icons get covered, but apps and the
+    taskbar stay usable - the opposite of the first failure mode."""
+    from ctypes import wintypes as w
+
+    _user32().SetWindowPos(hwnd, w.HWND(1), monitor["left"], monitor["top"], monitor["width"],
+                           monitor["height"], 0x10 | 0x40)
+
+
+def pin_all(windows):
+    if sys.platform != "win32":
+        log.info("Not on Windows - skipping desktop pinning.")
+        return
+    build = sys.getwindowsversion().build
+    host, layout = find_desktop_host()
+    if host:
+        log.info("Desktop wallpaper layer found (%s layout, Windows build %d)", layout, build)
+    else:
+        log.warning("No desktop wallpaper layer found (Windows build %d) - falling back to keeping "
+                    "the slideshow behind all other windows. Desktop icons will be hidden.", build)
+    for win in windows:
+        hwnd = win.hwnd()
+        if host and pin_window(hwnd, host, layout, win.monitor):
+            log.info("Pinned window %d behind the desktop icons", win.index)
+            continue
+        if host:
+            log.warning("Reparenting window %d failed - keeping it behind other windows instead", win.index)
+        send_to_bottom(hwnd, win.monitor)
 
 
 def acquire_single_instance():
-    """Windows named mutex so a second launch (the installer starting it
-    while one is already running, a double-click on the shortcut, the
-    logon task firing twice) exits immediately instead of opening a
-    second set of windows and fighting the first for the RGB devices."""
-    global _INSTANCE_MUTEX
+    """Named mutex: a second launch exits instead of opening a second set
+    of windows and fighting the first for the RGB devices. The handle is
+    kept for the life of the process."""
     if sys.platform != "win32":
         return True
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     handle = kernel32.CreateMutexW(None, False, "Local\\MTGWallpaperHost")
-    ERROR_ALREADY_EXISTS = 183
-    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
         return False
-    _INSTANCE_MUTEX = handle  # held for the life of the process
+    acquire_single_instance.handle = handle
     return True
 
 
 def setup_file_logging():
-    """pythonw (what host.bat and the logon task launch) has no console,
-    so without this every log line - including the 'is OpenRGB running?'
-    warnings - would just vanish. 'Open log file' in the tray opens it."""
+    """pythonw (what the logon task and shortcut use) has no console, so
+    without this every log line would vanish."""
     from logging.handlers import RotatingFileHandler
 
     try:
@@ -438,79 +622,91 @@ def setup_file_logging():
     logging.getLogger().addHandler(handler)
 
 
-class MonitorWindow:
-    """One per physical monitor: its own borderless Tkinter window, its
-    own image rotation/crossfade and its own 'recent' history, so each
-    screen shows a different card - this is the behavior Wallpaper
-    Engine had for free (one browser instance per monitor) that the
-    single-window first draft of this file didn't reproduce. Only the
-    monitor flagged primary (see list_monitors) feeds rgb_sync."""
+# ---------------------------------------------------------------------------
+# One window per monitor
+# ---------------------------------------------------------------------------
 
-    def __init__(self, tk_root, index, monitor, cfg, rgb, state):
+class MonitorWindow:
+    """A borderless window covering one monitor with its own rotation,
+    crossfade and recent-history. Only the primary monitor's window
+    feeds RGB."""
+
+    def __init__(self, tk_root, index, monitor, cfg, rgb_worker, state):
         import tkinter as tk
 
         self.index = index
         self.monitor = monitor
         self.cfg = cfg
-        self.rgb = rgb
-        self.state = state  # shared dict from main() - state["paused"] is the only field this class reads
+        self.rgb = rgb_worker
+        self.state = state
         self.is_primary = monitor["primary"]
         self.screen_size = (monitor["width"], monitor["height"])
         self.recent = []
-        self.current_img = None
+        self.cursor = [index - 1]  # sequential mode: each monitor starts one card further along
+        self.current_img = None   # the image the current/last fade is heading to
+        self.shown_img = None     # whatever frame is actually on screen right now
         self.after_id = None
-        self.title = f"{WINDOW_TITLE} {index}"
+        self._fade_gen = 0
 
         self.win = tk.Toplevel(tk_root)
-        self.win.title(self.title)
+        self.win.title(f"{WINDOW_TITLE} {index}")
         self.win.overrideredirect(True)
         self.win.geometry(f"{monitor['width']}x{monitor['height']}+{monitor['left']}+{monitor['top']}")
         self.win.configure(bg="black")
         self.label = tk.Label(self.win, bd=0, highlightthickness=0, bg="black")
         self.label.pack(fill="both", expand=True)
 
+    def hwnd(self):
+        """The outer (wrapper) window handle - the one to reparent. More
+        exact than a FindWindow title search."""
+        self.win.update_idletasks()
+        return int(self.win.wm_frame(), 16)
+
     def _load(self, path):
         from PIL import Image
 
-        img = Image.open(path).convert("RGB")
-        return img.resize(self.screen_size)
+        with Image.open(path) as img:
+            return fit_to_screen(img.convert("RGB"), self.screen_size)
 
     def _show(self, img):
         from PIL import ImageTk
 
         photo = ImageTk.PhotoImage(img)
         self.label.configure(image=photo)
-        self.label.image = photo  # keep a reference - Tkinter drops it otherwise
+        self.label.image = photo  # Tkinter doesn't hold its own reference
+        self.shown_img = img
 
     def _crossfade_to(self, next_img):
+        """Each fade gets a generation number; starting a new one (a skip
+        mid-fade) retires the old chain and blends from whatever frame is
+        currently on screen, so two fades never fight over the label."""
         from PIL import Image
 
-        if self.current_img is None:
-            self.current_img = next_img
+        self._fade_gen += 1
+        gen = self._fade_gen
+        start = self.shown_img
+        self.current_img = next_img
+        if start is None:
             self._show(next_img)
             return
-        steps = max(1, int(self.cfg.get("transition_fps", 30)))
-        duration_ms = self.cfg.get("transition_seconds", 1.5) * 1000
-        delay = max(1, int(duration_ms / steps))
+        steps = max(1, int(self.cfg.get("transition_fps", 30) * self.cfg.get("transition_seconds", 1.5)))
+        delay = max(1, int(self.cfg.get("transition_seconds", 1.5) * 1000 / steps))
 
-        def step(i=0):
-            if i > steps:
-                self.current_img = next_img
+        def step(i=1):
+            if gen != self._fade_gen:
                 return
-            frame = Image.blend(self.current_img, next_img, i / steps)
-            self._show(frame)
-            self.win.after(delay, step, i + 1)
+            self._show(next_img if i >= steps else Image.blend(start, next_img, i / steps))
+            if i < steps:
+                self.win.after(delay, step, i + 1)
 
         step()
 
-    def tick(self):
-        if self.state["paused"]:
-            # Still reschedule (so an un-pause later picks back up on its
-            # own cadence) but skip the actual rotation/RGB push.
+    def tick(self, force=False):
+        if self.state["paused"] and not force:
             self.after_id = self.win.after(1000, self.tick)
             return
-        files = list_images(wallpaper_dir(self.cfg))
-        path = pick_next(files, self.recent, self.cfg.get("shuffle", True))
+        directory = wallpaper_dir(self.cfg)
+        path = pick_next(list_images(directory), self.recent, self.cfg.get("shuffle", True), self.cursor)
         if path:
             try:
                 img = self._load(path)
@@ -518,165 +714,167 @@ class MonitorWindow:
                 if self.is_primary:
                     colors = dominant_colors(img)
                     if colors:
-                        boosted = saturate(colors[0], self.cfg.get("led_saturationboost", 1.4))
-                        self.rgb.push(boosted)
+                        self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
             except Exception:
                 log.exception("Could not load/show %s", path)
         else:
-            log.warning("No wallpaper images found in %s - has mtg_wallpapers.py been run yet?",
-                        wallpaper_dir(self.cfg))
+            log.warning("No wallpaper images in %s - has mtg_wallpapers.py been run yet?", directory)
         interval_ms = max(1, int(self.cfg.get("interval_seconds", 60))) * 1000
         self.after_id = self.win.after(interval_ms, self.tick)
 
     def skip_now(self):
+        """Advances immediately, even while paused."""
         if self.after_id is not None:
             try:
                 self.win.after_cancel(self.after_id)
             except Exception:
                 pass
-        self.tick()
+        self.tick(force=True)
 
 
-def watch_config(apply_cfg, poll_seconds=5):
-    last_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else None
-    while True:
-        time.sleep(poll_seconds)
-        if not CONFIG_PATH.exists():
-            continue
-        mtime = CONFIG_PATH.stat().st_mtime
-        if last_mtime is not None and mtime != last_mtime:
-            log.info("%s changed - reapplying settings", CONFIG_PATH.name)
-            apply_cfg(read_config())
-        last_mtime = mtime
-
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
 
 def main():
     import tkinter as tk
 
     setup_file_logging()
+    enable_dpi_awareness()
 
     if not acquire_single_instance():
-        log.info("Another MTG Wallpaper Host is already running - exiting this one.")
+        log.info("Another MTG Wallpaper Host is already running - exiting.")
         return
+    QUIT_REQUEST_PATH.unlink(missing_ok=True)  # stale request from a previous run
 
     if not CONFIG_PATH.exists():
-        log.info("No %s found - copy host_config.example.json to %s and edit it, "
-                  "or the built-in defaults are used.", CONFIG_PATH.name, CONFIG_PATH.name)
+        log.info("No %s - using built-in defaults (install.ps1 creates one).", CONFIG_PATH.name)
 
     cfg = read_config()
     rgb = rgb_sync.RgbSync()
+    rgb_worker = RgbWorker(rgb)
+    atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
+
     monitors = list_monitors()
-    log.info("Detected %d monitor(s): %s", len(monitors), monitors)
+    log.info("Monitors: %s", monitors)
 
-    # Shared with the tray thread (see build_tray_icon) - only ever read
-    # there, never written there directly; writes happen below, on the
-    # Tkinter thread, via the TRAY_ACTIONS queue.
     state = {"cfg": cfg, "paused": False}
-
-    # The real Tk root never shows anything itself - it just owns the
-    # event loop that every MonitorWindow (a Toplevel) schedules its
-    # after() callbacks through.
     root = tk.Tk()
-    root.withdraw()
+    root.withdraw()  # owns the event loop; never shown itself
+    windows = [MonitorWindow(root, i, m, cfg, rgb_worker, state) for i, m in enumerate(monitors)]
 
-    windows = [MonitorWindow(root, i, m, cfg, rgb, state) for i, m in enumerate(monitors)]
+    tray = {"icon": None, "light": taskbar_is_light()}
 
-    tray_icon = None
+    def run_tray():
+        # Built here, not on the Tkinter thread: the first run may have to
+        # download the Mana font, and startup shouldn't wait on that.
+        try:
+            icon = build_tray_icon(state)
+        except Exception:
+            log.exception("Could not create the tray icon")
+            return
+        tray["icon"] = icon
+        icon.run()
+
     if _HAS_PYSTRAY:
-        tray_icon = build_tray_icon(state)
-        threading.Thread(target=tray_icon.run, daemon=True, name="tray").start()
+        threading.Thread(target=run_tray, daemon=True, name="tray").start()
     else:
-        log.warning("pystray not installed - no tray icon this run "
-                    "(pip install -r requirements-host.txt)")
+        log.warning("pystray not installed - no tray icon (pip install -r requirements-host.txt)")
+
+    stopping = {"done": False}
 
     def shutdown():
-        rgb.set_enabled(False)
-        if tray_icon is not None:
+        if stopping["done"]:
+            return
+        stopping["done"] = True
+        log.info("Shutting down")
+        rgb_worker.close()
+        if tray["icon"] is not None:
             try:
-                tray_icon.stop()
+                tray["icon"].stop()
             except Exception:
                 pass
-        for w in windows:
-            try:
-                w.win.destroy()
-            except Exception:
-                pass
-        try:
-            root.quit()
-        except Exception:
-            pass
+        root.quit()
 
-    # Always release the RGB devices on the way out, however the process
-    # ends - belt-and-suspenders alongside the signal handler below.
-    atexit.register(lambda: rgb.set_enabled(False))
-
-    def handle_signal(signum, frame):
-        log.info("Received signal %s - shutting down", signum)
-        shutdown()
-
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, lambda signum, frame: shutdown())
+    signal.signal(signal.SIGTERM, lambda signum, frame: shutdown())
 
     def apply_cfg(new_cfg):
         state["cfg"] = new_cfg
         for w in windows:
             w.cfg = new_cfg
-        rgb.set_enabled(new_cfg.get("rgb_override_enabled", False))
+        rgb_worker.set_enabled(new_cfg.get("rgb_override_enabled", False))
 
-    def drain_tray_actions():
+    def handle(action):
+        name = action[0]
+        if name == "reload":
+            apply_cfg(action[1])
+        elif name == "toggle_rgb":
+            enabled = not state["cfg"].get("rgb_override_enabled", False)
+            apply_cfg({**state["cfg"], "rgb_override_enabled": enabled})
+            log.info("RGB sync %s (tray)", "ON" if enabled else "OFF")
+            try:
+                save_config_value("rgb_override_enabled", enabled, state["cfg"])
+            except OSError:
+                log.exception("Could not save the RGB toggle to %s", CONFIG_PATH.name)
+        elif name == "toggle_pause":
+            state["paused"] = not state["paused"]
+            log.info("Rotation %s", "paused" if state["paused"] else "resumed")
+        elif name == "skip":
+            for w in windows:
+                w.skip_now()
+        elif name == "open_config":
+            open_config_file()
+        elif name == "open_log":
+            open_file(LOG_PATH)
+        elif name == "quit":
+            shutdown()
+
+    beats = {"n": 0}
+
+    def heartbeat():
+        # Also what lets Ctrl-C land promptly: Tk's mainloop only yields to
+        # Python's signal handling when a Python callback runs.
         while True:
             try:
-                action = TRAY_ACTIONS.get_nowait()
+                action = UI_ACTIONS.get_nowait()
             except queue.Empty:
                 break
-            name = action[0]
-            if name == "toggle_rgb":
-                new_cfg = dict(state["cfg"])
-                new_cfg["rgb_override_enabled"] = not new_cfg.get("rgb_override_enabled", False)
-                apply_cfg(new_cfg)
-                log.info("RGB sync %s from the tray", "ON" if new_cfg["rgb_override_enabled"] else "OFF")
-                try:
-                    save_config_value("rgb_override_enabled", new_cfg["rgb_override_enabled"], new_cfg)
-                except OSError:
-                    log.exception("Could not save the RGB toggle to %s", CONFIG_PATH.name)
-            elif name == "toggle_pause":
-                state["paused"] = not state["paused"]
-                log.info("Rotation %s", "paused" if state["paused"] else "resumed")
-            elif name == "skip":
-                for w in windows:
-                    w.skip_now()
-            elif name == "open_config":
-                open_config_file()
-            elif name == "open_log":
-                open_file(LOG_PATH)
-            elif name == "quit":
-                shutdown()
-
-    # Tkinter's mainloop() blocks in a C call and only lets Python's
-    # signal handler (and the tray-action queue above) run when some
-    # Python bytecode actually executes - with a 60s interval between
-    # ticks, both could sit ignored for up to a minute. This cheap,
-    # frequent callback is what makes a tray click or a single Ctrl-C
-    # take effect promptly.
-    def heartbeat():
-        drain_tray_actions()
+            try:
+                handle(action)
+            except Exception:
+                log.exception("Action %s failed", action[0])
+        if stopping["done"]:
+            return
+        beats["n"] += 1
+        if beats["n"] % 7 == 0 and QUIT_REQUEST_PATH.exists():  # ~1s
+            QUIT_REQUEST_PATH.unlink(missing_ok=True)
+            log.info("Quit requested by %s", QUIT_REQUEST_PATH.name)
+            shutdown()
+            return
+        if beats["n"] % 33 == 0 and tray["icon"] is not None:  # ~5s: follow taskbar theme changes
+            light = taskbar_is_light()
+            if light != tray["light"]:
+                tray["light"] = light
+                tray["icon"].icon = planeswalker_icon_image(64, light_background=light)
         root.after(150, heartbeat)
 
     heartbeat()
-
-    rgb.set_enabled(cfg.get("rgb_override_enabled", False))
-
-    titles_and_monitors = [(w.title, w.monitor) for w in windows]
-    root.after(300, lambda: pin_all_to_desktop(titles_and_monitors))
+    rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))
+    root.after(300, lambda: pin_all(windows))
     for w in windows:
-        w.win.after(500, w.tick)
-
-    threading.Thread(target=watch_config, args=(apply_cfg,), daemon=True, name="watch_config").start()
+        w.win.after(500 + w.index * MONITOR_STAGGER_MS, w.tick)
+    threading.Thread(target=watch_config, args=(lambda c: UI_ACTIONS.put(("reload", c)),),
+                     daemon=True, name="watch_config").start()
 
     try:
         root.mainloop()
     finally:
-        rgb.set_enabled(False)
+        shutdown()
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

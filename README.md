@@ -37,6 +37,7 @@ works through - see Status below).
 | `tools/audit_art_rotations.py` | Batch-checks art_series cards' orientation against a known-good sibling printing |
 | `tools/uncertain_rotations_needing_visual_check.py` | Historical record of the rotation cases the audit tool couldn't call automatically |
 | `tools/rotation_audit_log.csv` | Full per-card score log from the last audit run |
+| `tests/` | pytest suite for the host and RGB logic - see Tests |
 
 `update.bat`, `serve_wallpapers.bat`/`.py`, `host_app.py`/`.bat`,
 `install.ps1`/`.bat`, and all three `register-*.ps1` scripts resolve each other by relative path
@@ -56,21 +57,24 @@ weekly refresh + at-logon tasks, adds a Start Menu shortcut, and starts
 the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
 shortcut (leaves wallpapers, config and packages alone).
 
-Once running, everything lives in the **tray icon** (gold diamond, may be
-in the `^` overflow) - right-click for:
+Once running, everything lives in the **tray icon** (the planeswalker
+symbol, black or white to match your taskbar; may be in the `^` overflow) -
+right-click for:
 
 | Menu item | What it does |
 | --- | --- |
 | RGB sync | Claims OpenRGB + Razer Chroma devices and drives them from the primary monitor's card; untick to hand them back to iCUE/L-Connect/Synapse. Saved to `host_config.json` |
 | Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color) |
-| Skip to next card | Advances every monitor now |
+| Skip to next card | Advances every monitor now, even while paused |
 | Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
 | Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
 
 For RGB sync to reach hardware: [OpenRGB](https://openrgb.org/) running
 with its SDK server enabled (Settings -> SDK Server) for Corsair/Lian Li
 fans, RAM and controllers, and Razer Synapse 3 with Chroma Connect enabled
-for Razer devices.
+for Razer devices. If iCUE or L-Connect are also running they may fight
+OpenRGB for the same Corsair/Lian Li hardware while RGB sync is on; closing
+them (or turning off their control of those devices) avoids flicker.
 
 Editing `host_config.json` by hand: it's plain JSON, so a Windows path
 needs doubled backslashes (`"C:\\Users\\you\\wallpapers"`) or forward
@@ -94,34 +98,39 @@ them directly.
 
 ## Status
 
-Rough state - mid-refactor, three phases:
+Working toward a first public release. Done: GitHub-readiness cleanup,
+the standalone host (no browser/webview), the OpenRGB + Razer Chroma RGB
+rework, per-monitor windows, Windows 11 24H2-aware desktop pinning, the
+tray applet and the installer.
 
-1. ~~GitHub-readiness cleanup~~ - done
-2. ~~Standalone host~~ - done (`host_app.py`, no browser/webview); WE path
-   kept working side by side during the transition
-3. ~~RGB sync rework~~ - done for the standalone path (`rgb_sync.py`:
-   OpenRGB + Razer Chroma, one ON/OFF toggle). **Not yet tested against
-   real hardware** - built and unit-tested (toggle semantics, failure
-   isolation between the two backends) in a sandbox with neither OpenRGB
-   nor Synapse installed, so the actual device calls are unverified.
-   The Wallpaper Engine path is unchanged and still only has WE's own
-   (partial) LED plugin - this integration doesn't reach that path.
+Tested in CI-style conditions only (no display, no RGB hardware): see
+`tests/`. Still to be confirmed on real hardware - desktop pinning across
+Windows builds, mixed-DPI multi-monitor layouts, and actual device control
+through OpenRGB and Synapse. If pinning fails, the host logs it and keeps
+the slideshow behind all other windows rather than on top of them. Known
+limitation: plugging/unplugging a monitor needs a restart (tray -> Quit,
+then the Start Menu shortcut).
 
-Since then: a tray applet and installer (above).
+The Wallpaper Engine path is unchanged and only has WE's own (partial) LED
+plugin; OpenRGB/Chroma sync is standalone-only.
 
-First real-hardware run (two monitors) surfaced two more bugs, now fixed:
-`host_app.py` opens one window per physical monitor (geometry read from
-Win32's monitor list, not Tkinter, which only reports the primary
-monitor's size on Windows) and only the primary monitor's colors drive
-`rgb_sync`; the Progman/WorkerW desktop-pinning retries and sends its
-spawn message twice, since the first attempt silently failed on that
-machine and left the window on top of everything, including the
-taskbar. Also still unverified on real multi-monitor hardware - that
-run hadn't been retried with this fix yet.
+## Tests
+
+```
+pip install pytest
+python -m pytest
+```
+
+Covers config parsing, image picking/fitting, color sampling, the tray
+menu wiring, the RGB worker's ordering, and the RGB backends against fake
+devices. The icon test needs the Mana font cached (run `mtg_wallpapers.py`
+once) and is skipped otherwise.
 
 ## Credits
 
 Card data and images from [Scryfall](https://scryfall.com). Set symbols
-rendered from [Keyrune](https://keyrune.andrewgioia.com/). Magic: The
+rendered from [Keyrune](https://keyrune.andrewgioia.com/); mana symbols and
+the tray's planeswalker symbol from [Mana](https://mana.andrewgioia.com/),
+both by Andrew Gioia. Magic: The
 Gathering is a trademark of Wizards of the Coast; see `LICENSE` for the fan
 content notice.

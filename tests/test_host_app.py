@@ -962,3 +962,18 @@ def test_stream_worker_rebuilds_fetcher_when_settings_change(tmp_path):
     assert w.fetcher() is first
     cfg["stream_query"] = "t:dragon"
     assert w.fetcher() is not first and w.fetcher().query == "t:dragon"
+
+
+
+def test_library_mode_auto_uses_library_only_when_it_has_images(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(lib), "stream_cache_dir": str(tmp_path / "cache")}
+    assert cfg["library_mode"] == "auto"
+    assert host_app.library_mode(cfg) == "stream"                    # empty library: stream
+    assert host_app.wallpaper_dir(cfg) == tmp_path / "cache"
+    (lib / "Card [S-1] 00000001.jpg").write_bytes(b"x")
+    assert host_app.library_mode(cfg) == "local"                     # has images: use them
+    assert host_app.wallpaper_dir(cfg) == lib
+    assert host_app.library_mode({**cfg, "library_mode": "stream"}) == "stream"   # explicit wins
+    assert host_app.library_mode({**cfg, "wallpaper_dir": str(tmp_path / "missing")}) == "stream"

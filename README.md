@@ -5,13 +5,9 @@ Scryfall's bulk data and rendered to full-screen wallpapers with set-symbol
 and artist overlays, that also samples each image's dominant colors for
 ambient RGB lighting.
 
-Two ways to run it: as a [Wallpaper Engine](https://www.wallpaperengine.io/)
-wallpaper (the original, legacy way - browser-based, loopback HTTP server,
-WE's own LED plugin for RGB), or standalone via `host_app.py` (no browser,
-no Wallpaper Engine, no HTTP server - plain Tkinter + PIL for the slideshow,
-and a direct OpenRGB + Razer Chroma integration for RGB. **This is the
-recommended path going forward** and the only one OpenRGB/Chroma currently
-works through - see Status below).
+It runs on its own - no Wallpaper Engine, no browser - with one window per
+monitor behind your desktop icons, a tray menu, and direct RGB control
+through OpenRGB and Razer Chroma.
 
 ## What's in here
 
@@ -19,9 +15,9 @@ works through - see Status below).
 | --- | --- |
 | `mtg_wallpapers.py` | Downloads Scryfall's unique-artwork bulk data, renders one wallpaper per card (art + blurred/color/black background fill, set-symbol and mana-cost overlay) |
 | `rotation_overrides.py` | Per-card manual rotation fixes for art Scryfall itself stores mis-oriented - see its docstring |
-| `update.bat` | Runs `mtg_wallpapers.py`; what the weekly scheduled task runs, either path |
-| `register-task.ps1` | Registers the weekly Scheduled Task that runs `update.bat`, either path |
-| **Standalone host (recommended)** | |
+| `update.bat` | Runs `mtg_wallpapers.py`; what the weekly scheduled task runs (full-library mode) |
+| `register-task.ps1` | Registers the weekly Scheduled Task that runs `update.bat` (full-library mode) |
+| **Host** | |
 | `install.bat` / `install.ps1` | One-shot installer (and `-Uninstall`) - see Setup |
 | `host_app.py` | Standalone host: one borderless window per monitor pinned behind the desktop icons, each cross-fading its own card straight off disk; the primary monitor's dominant color goes to `rgb_sync.py`; tray icon with a right-click menu - no browser, no webview, no HTTP server |
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
@@ -31,18 +27,13 @@ works through - see Status below).
 | `browser-extension/` | Edge/Chrome extension for Follow Scryfall - see below |
 | `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
 | `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
-| **Wallpaper Engine (legacy)** | |
-| `index.html` | The slideshow page: cross-fades images in a browser, samples dominant colors, pushes them to Wallpaper Engine's own LED plugin (not OpenRGB/Chroma - that integration is standalone-only so far) |
-| `serve_wallpapers.py` | Tiny loopback-only HTTP server (port 8765) that serves the rendered wallpaper folder to `index.html` |
-| `serve_wallpapers.bat` | Launches `serve_wallpapers.py` headless via `pythonw` |
-| `register-serve-task.ps1` | Registers the at-logon Scheduled Task that runs `serve_wallpapers.bat` |
 | **Tools** | |
 | `tools/audit_art_rotations.py` | Batch-checks art_series cards' orientation against a known-good sibling printing |
 | `tools/uncertain_rotations_needing_visual_check.py` | Historical record of the rotation cases the audit tool couldn't call automatically |
 | `tools/rotation_audit_log.csv` | Full per-card score log from the last audit run |
 | `tests/` | pytest suite for the host and RGB logic - see Tests |
 
-`update.bat`, `serve_wallpapers.bat`/`.py`, `host_app.py`/`.bat`,
+`update.bat`, `host_app.py`/`.bat`,
 `install.ps1`/`.bat`, and all three `register-*.ps1` scripts resolve each other by relative path
 (`%~dp0`/`$PSScriptRoot`), so they - and `mtg_wallpapers.py` - need to stay
 in the same flat folder; that's why they're at repo root rather than split
@@ -50,12 +41,12 @@ into a `scripts/` folder.
 
 ## Setup
 
-### Standalone (recommended)
+### Install
 
 Double-click **`install.bat`**. It finds (or offers to install) Python,
 installs the packages, asks where your wallpaper images live and writes
 `host_config.json` for you, offers to render the set if that folder is
-empty, removes the legacy Wallpaper Engine server task, registers the
+empty, removes the old Wallpaper Engine-era server task, registers the
 weekly refresh + at-logon tasks, adds a Start Menu shortcut, offers to set
 up OpenRGB, and starts the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
 shortcut (leaves wallpapers, config and packages alone).
@@ -209,15 +200,7 @@ slashes (`"C:/Users/you/wallpapers"`). An invalid file is logged (with the
 offending line) and the host falls back to defaults. Changes are picked up
 within ~5 seconds, no restart needed.
 
-### Wallpaper Engine (legacy)
-
-1. `pip install -r requirements.txt`, then `python mtg_wallpapers.py` once
-   to render the set into `%MTG_WALLPAPER_DIR%\wallpapers` (default
-   `C:\MTGWallpapers`), and register `register-task.ps1` for the weekly
-   refresh.
-2. Serve the output folder over loopback HTTP (`serve_wallpapers.bat`,
-   registered via `register-serve-task.ps1`), then add `index.html` as a
-   WE wallpaper.
+### Renderer settings (full-library mode)
 
 Renderer settings live as plain constants in the "Configuration" section
 near the top of `mtg_wallpapers.py` (canvas size, fill style, etc.) - edit
@@ -238,8 +221,6 @@ the slideshow behind all other windows rather than on top of them. Known
 limitation: plugging/unplugging a monitor needs a restart (tray -> Quit,
 then the Start Menu shortcut).
 
-The Wallpaper Engine path is unchanged and only has WE's own (partial) LED
-plugin; OpenRGB/Chroma sync is standalone-only.
 
 ## Tests
 

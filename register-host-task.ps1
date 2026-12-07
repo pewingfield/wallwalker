@@ -1,15 +1,10 @@
 # Registers a Windows Scheduled Task that auto-starts the standalone
 # wallpaper host (host_app.py: slideshow on every monitor + tray icon +
-# RGB sync) at every login. This replaces BOTH the old Wallpaper Engine
-# wallpaper subscription and the separate "MTG Wallpaper Server" task
-# registered by register-serve-task.ps1 - host_app.py reads images
-# straight off disk, no HTTP server needed.
+# RGB sync) at every login. (Earlier versions ran under Wallpaper Engine
+# with a separate "MTG Wallpaper Server" task; install.ps1 removes that.)
 #
 # install.ps1 runs this for you. To run it by hand: once, in PowerShell,
-# in the folder that holds host.bat. If
-# you're migrating off Wallpaper Engine: unsubscribe/remove the WE
-# wallpaper first, and unregister the old server task:
-#   Unregister-ScheduledTask -TaskName "MTG Wallpaper Server" -Confirm:$false
+# in the folder that holds host.bat.
 #
 # To remove this task later:
 #   Unregister-ScheduledTask -TaskName "MTG Wallpaper Host" -Confirm:$false

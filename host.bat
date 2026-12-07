@@ -1,6 +1,6 @@
 @echo off
 REM Launch the standalone wallpaper host using pythonw so no console
-REM window appears at login. Replaces running under Wallpaper Engine.
+REM window appears at login.
 
 setlocal
 cd /d "%~dp0"

@@ -245,10 +245,6 @@ TASKBAR_CLEARANCE_PX = 130
 # you ever drop manually-curated wallpapers into the folder.
 CLEANUP_ORPHANS = False
 
-# Write a manifest.js file in IMAGES_DIR listing all wallpapers. The
-# Wallpaper Engine slideshow companion reads this to know what to rotate
-# through. Harmless if you don't use the WE wallpaper.
-WRITE_MANIFEST_JS = True
 
 # ----------------------------------------------------------------------
 # Setup
@@ -1315,28 +1311,6 @@ def save_state(state):
     state_file.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def write_manifest_js():
-    """Write IMAGES_DIR/manifest.js listing every .jpg in the folder.
-
-    The Wallpaper Engine companion (mtg_slideshow_we) reads this via a
-    <script> tag to know what to rotate through. Plain JSON would be more
-    natural but Chromium blocks fetch(file://...), whereas a script tag
-    setting a global is allowed.
-    """
-    manifest_path = IMAGES_DIR / "manifest.js"
-    images = sorted(
-        p.name for p in IMAGES_DIR.iterdir()
-        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"}
-    )
-    body = "window.MTG_WALLPAPER_MANIFEST = " + json.dumps(images) + ";\n"
-    manifest_path.write_text(body, encoding="utf-8")
-    logging.info("Wrote manifest.js with %d images", len(images))
-
-
-# ----------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------
-
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1594,12 +1568,6 @@ def main():
 
     state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_state(state)
-
-    if WRITE_MANIFEST_JS:
-        try:
-            write_manifest_js()
-        except Exception as exc:
-            logging.warning("Could not write manifest.js: %s", exc)
 
 
 if __name__ == "__main__":

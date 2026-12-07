@@ -1,5 +1,5 @@
-# MTG Wallpapers - one-shot installer for the standalone host (no
-# Wallpaper Engine). Safe to re-run: every step checks before it acts.
+# MTG Wallpapers - one-shot installer. Safe to re-run: every step checks
+# before it acts.
 #
 # Easiest: double-click install.bat (it runs this with -ExecutionPolicy
 # Bypass so Windows' default script policy doesn't block it). Or, from
@@ -13,7 +13,7 @@
 #      or sets up lightweight streaming (no library: a small cache of cards
 #      fetched from Scryfall as needed - good for laptops / small drives)
 #   4. Full library only: optionally renders it if the folder is empty
-#   5. Removes the legacy Wallpaper Engine server task, if registered
+#   5. Removes the old Wallpaper Engine-era server task, if registered (earlier versions)
 #   6. Registers the weekly refresh task and the at-logon host task
 #   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
 #   8. Offers to set up OpenRGB (fans/RAM/motherboard RGB) - setup-openrgb.ps1
@@ -145,6 +145,7 @@ if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed - see the output abov
 # --- 3. Config + wallpaper folder ------------------------------------------
 Step "Configuring host_config.json"
 
+$freshInstall = -not (Test-Path $configPath)
 $cfg = $null
 if (Test-Path $configPath) {
     try {
@@ -180,9 +181,22 @@ function Use-Streaming {
     $script:streaming = $true
 }
 
+function Test-HasImages($dir) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return $false }
+    return [bool](Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match '^\.(jpe?g|png)$' } | Select-Object -First 1)
+}
+$defaultLibrary = Join-Path $(if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_DIR } else { "C:\MTGWallpapers" }) "wallpapers"
+# A brand-new install with no existing library goes straight to lightweight
+# streaming - working in a minute, nothing to render. -Full opts out.
+$quickStart = $freshInstall -and -not $Full -and -not $WallpaperDir -and -not (Test-HasImages $defaultLibrary)
+
 $streaming = $false
-if ($Lightweight -or ($cfg.library_mode -eq "stream" -and -not $Full)) {
+if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $Full)) {
     Use-Streaming
+    if ($quickStart) {
+        Write-Host "  (Want every card rendered locally instead? Re-run with: install.bat -Full)"
+    }
 } else {
     Set-Cfg "library_mode" "local"
 

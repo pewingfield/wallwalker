@@ -68,7 +68,9 @@ OPENRGB_TASK = "MTG Wallpapers OpenRGB"  # registered by setup-openrgb.ps1
 DEFAULTS = {
     # "local": rotate a pre-rendered library (wallpaper_dir). "stream": keep a
     # small rolling cache fetched from Scryfall instead - see stream.py.
-    "library_mode": "local",
+    # "auto": local if the library folder has any images, otherwise stream -
+    # so a fresh install works straight away without rendering anything.
+    "library_mode": "auto",
     "wallpaper_dir": None,  # falls back to mtg_wallpapers.IMAGES_DIR if unset
     "stream_cache_dir": None,  # falls back to <MTG_WALLPAPER_DIR>\stream-cache
     "stream_cache_mb": 300,
@@ -261,15 +263,31 @@ def stream_cache_dir(cfg):
     return mtg_wallpapers.OUTPUT_DIR / "stream-cache"
 
 
-def wallpaper_dir(cfg):
-    """Where the rotator draws from: the stream cache in streaming mode,
-    otherwise the pre-rendered library."""
-    if cfg.get("library_mode") == "stream":
-        return stream_cache_dir(cfg)
+def library_dir(cfg):
+    """The pre-rendered library's folder (whether or not it's in use)."""
     if cfg.get("wallpaper_dir"):
         return Path(cfg["wallpaper_dir"])
     import mtg_wallpapers  # reuse its MTG_WALLPAPER_DIR/IMAGES_DIR convention
     return mtg_wallpapers.IMAGES_DIR
+
+
+def library_mode(cfg):
+    """"local" or "stream" - resolving "auto" by whether the library
+    folder has any images (stops at the first one, so it's cheap)."""
+    mode = cfg.get("library_mode", "auto")
+    if mode in ("local", "stream"):
+        return mode
+    try:
+        has_images = any(p.suffix.lower() in IMAGE_EXTS for p in library_dir(cfg).iterdir())
+    except OSError:
+        has_images = False
+    return "local" if has_images else "stream"
+
+
+def wallpaper_dir(cfg):
+    """Where the rotator draws from: the stream cache in streaming mode,
+    otherwise the pre-rendered library."""
+    return stream_cache_dir(cfg) if library_mode(cfg) == "stream" else library_dir(cfg)
 
 
 def list_images(directory):
@@ -282,7 +300,7 @@ def pick_next(files, recent, shuffle, cursor=None):
     """Shuffle on: random, and recent (mutated in place as a ring buffer)
     keeps the last 20 shown from repeating unless everything has been
     shown. Shuffle off: steps through the cards in filename order, like
-    index.html's pickNext; cursor is a one-item list holding the position."""
+    cursor is a one-item list holding the position."""
     if not files:
         return None
     if not shuffle:
@@ -610,7 +628,7 @@ class Rotator:
 def dominant_colors(img, max_colors=6):
     """Center 70% crop, downsample to 200x200, bucket by coarse RGB
     (3 bits/channel), rank by pixel count, skip near-black - the same
-    approach as index.html's sampleDominantColors."""
+    approach the original browser version used."""
     small = img.convert("RGB").resize((200, 200))
     w, h = small.size
     cropped = small.crop((int(w * 0.15), int(h * 0.15), int(w * 0.85), int(h * 0.85)))
@@ -629,7 +647,7 @@ def dominant_colors(img, max_colors=6):
 
 def saturate(rgb, boost):
     """Pull each channel away from the channel average - same formula as
-    index.html's saturate()."""
+    original browser version."""
     if boost == 1.0:
         return rgb
     avg = sum(rgb) / 3
@@ -1210,7 +1228,7 @@ class StreamWorker:
         return self._fetcher
 
     def _streaming(self):
-        return self.get_cfg().get("library_mode") == "stream"
+        return library_mode(self.get_cfg()) == "stream"
 
     def _run(self):
         next_top_up = 0.0
@@ -1931,8 +1949,10 @@ def main():
     stream_worker = StreamWorker(lambda: state["cfg"], monitors, lambda: list(rotator.on_screen.values()),
                                  UI_ACTIONS.put)
     stream_worker.start()
-    if cfg.get("library_mode") == "stream":
+    if library_mode(cfg) == "stream":
         log.info("Streaming mode: cache at %s (up to %s MB)", stream_cache_dir(cfg), cfg.get("stream_cache_mb", 300))
+    else:
+        log.info("Library mode: %s", library_dir(cfg))
 
     tray = {"icon": None, "light": taskbar_is_light()}
 

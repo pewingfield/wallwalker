@@ -1,8 +1,7 @@
 """
 Direct RGB device sync - OpenRGB (Corsair/Lian Li fans, RAM, case
 controllers) + the Razer Chroma SDK (keyboard/mouse/peripherals),
-replacing Wallpaper Engine's LED plugin bridge entirely (phase 3 of the
-decoupling project - see the README).
+with both behind one ON/OFF toggle.
 
 Why two backends instead of pushing everything through one: OpenRGB's own
 Razer device support is partial and fights with Razer Synapse for
@@ -94,7 +93,7 @@ RAZER_CHROMA_BASE = "http://localhost:54235"
 class OpenRGBBackend:
     """Talks to OpenRGB's SDK server (default port 6742) and controls every
     device OpenRGB detects - in practice the Corsair / Lian Li fan, RAM and
-    case controllers Wallpaper Engine's LED plugin wasn't reaching.
+    case controllers.
 
     launcher: optional callable that tries to start OpenRGB (host_app
     passes one that runs the "MTG Wallpapers OpenRGB" scheduled task from

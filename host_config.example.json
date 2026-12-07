@@ -1,5 +1,5 @@
 {
-  "library_mode": "local",
+  "library_mode": "auto",
   "wallpaper_dir": null,
   "stream_cache_dir": null,
   "stream_cache_mb": 300,
@@ -11,7 +11,6 @@
   "rotation_mode": "sync",
   "cascade_seconds": 3,
   "dfc_pairs": true,
-
   "rgb_override_enabled": false,
   "led_saturationboost": 1.4,
   "razer_via": "auto",
@@ -21,11 +20,10 @@
   "pin_strategy": "auto",
   "scryfall_follow": false,
   "scryfall_target": "primary",
-  "scryfall_ports": [8766, 18766, 28766, 38766],
-
-  "server_url": "http://127.0.0.1:8765/",
-  "show_debug_swatches": false,
-  "icue_enable": true,
-  "icue_brightnessdecrease": 0,
-  "led_mode": "bands"
+  "scryfall_ports": [
+    8766,
+    18766,
+    28766,
+    38766
+  ]
 }

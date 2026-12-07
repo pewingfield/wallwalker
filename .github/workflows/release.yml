@@ -14,8 +14,8 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - run: python -m pip install -r requirements.txt -r requirements-host.txt pytest
@@ -25,7 +25,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check VERSION matches the tag
         run: |
           test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME" || {

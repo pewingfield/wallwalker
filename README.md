@@ -1,250 +1,269 @@
 # MTG Wallpapers
 
-A rotating desktop slideshow of Magic: The Gathering card art, pulled from
-Scryfall's bulk data and rendered to full-screen wallpapers with set-symbol
-and artist overlays, that also samples each image's dominant colors for
-ambient RGB lighting.
+Magic: The Gathering card art as your Windows desktop wallpaper - a
+different card on every monitor, cross-fading on a timer - with your RGB
+lighting (Razer, Corsair, Lian Li, RAM, motherboard...) following the
+colors of the card on screen.
 
-It runs on its own - no Wallpaper Engine, no browser - with one window per
-monitor behind your desktop icons, a tray menu, and direct RGB control
-through OpenRGB and Razer Chroma.
+- **Every card art Scryfall has**, rendered full-screen with the card name,
+  artist, set symbol and mana cost - either streamed on demand (~300 MB)
+  or as a full local library.
+- **One card per monitor**, behind your desktop icons. Monitors change
+  together or in a cascade; **double-faced cards** show their front on one
+  monitor and their back on the next.
+- **RGB sync**: the primary monitor's dominant color drives Razer devices
+  (through Synapse) and everything OpenRGB supports. Off by default, and
+  when you turn it off your normal lighting comes back.
+- **Show any card** on demand - from the tray, the command line, or
+  automatically while you browse [Scryfall](https://scryfall.com).
+- A tray icon for everything, a one-step installer, and update notices you
+  review before anything is installed.
 
-## What's in here
+Windows 10 and 11 only.
 
-| Path | What it does |
-| --- | --- |
-| `mtg_wallpapers.py` | Downloads Scryfall's unique-artwork bulk data, renders one wallpaper per card (art + blurred/color/black background fill, set-symbol and mana-cost overlay) |
-| `rotation_overrides.py` | Per-card manual rotation fixes for art Scryfall itself stores mis-oriented - see its docstring |
-| `update.bat` | Runs `mtg_wallpapers.py`; what the weekly scheduled task runs (full-library mode) |
-| `register-task.ps1` | Registers the weekly Scheduled Task that runs `update.bat` (full-library mode) |
-| **Host** | |
-| `install.bat` / `install.ps1` | One-shot installer (and `-Uninstall`) - see Setup |
-| `host_app.py` | Standalone host: one borderless window per monitor pinned behind the desktop icons, each cross-fading its own card straight off disk; the primary monitor's dominant color goes to `rgb_sync.py`; tray icon with a right-click menu - no browser, no webview, no HTTP server |
-| `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
-| `host.bat` | Launches `host_app.py` headless via `pythonw` |
-| `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
-| `updater.py` | Update checks and installs (git or release zip) - check-and-prompt only |
-| `stream.py` | Lightweight mode: fetches and renders cards from Scryfall into a rolling cache |
-| `browser-extension/` | Edge/Chrome extension for Follow Scryfall - see below |
-| `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
-| `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
-| **Tools** | |
-| `tools/audit_art_rotations.py` | Batch-checks art_series cards' orientation against a known-good sibling printing |
-| `tools/uncertain_rotations_needing_visual_check.py` | Historical record of the rotation cases the audit tool couldn't call automatically |
-| `tools/rotation_audit_log.csv` | Full per-card score log from the last audit run |
-| `tests/` | pytest suite for the host and RGB logic - see Tests |
+## Install
 
-`update.bat`, `host_app.py`/`.bat`,
-`install.ps1`/`.bat`, and all three `register-*.ps1` scripts resolve each other by relative path
-(`%~dp0`/`$PSScriptRoot`), so they - and `mtg_wallpapers.py` - need to stay
-in the same flat folder; that's why they're at repo root rather than split
-into a `scripts/` folder.
+1. Download the latest `mtg-wallpapers-vX.Y.Z.zip` from
+   [Releases](https://github.com/pewingfield/mtg-wallpapers/releases) and
+   extract it somewhere permanent (e.g. `Documents\mtg-wallpapers`).
+   (Or `git clone` the repository - updates then come through git.)
+2. Double-click **`install.bat`**.
 
-## Setup
+The installer installs Python 3 with winget if you don't have it (3.9 or
+newer), installs the packages it needs, sets the app to start when you log
+in, adds a Start Menu shortcut, offers to set up OpenRGB for RGB sync, and
+starts it. Within a minute or so you should see card art on your desktop
+and a **planeswalker icon** in the system tray (it may be under the `^`
+overflow). Re-running the installer is safe.
 
-### Install
+By default it **streams** cards from Scryfall into a small cache - nothing
+to download up front. If you'd rather have every card art rendered locally
+(tens of GB, several hours, refreshed weekly), run `install.bat -Full`. See
+[Streaming or full library](#streaming-or-full-library).
 
-Double-click **`install.bat`**. It finds (or offers to install) Python,
-installs the packages, asks where your wallpaper images live and writes
-`host_config.json` for you, offers to render the set if that folder is
-empty, removes the old Wallpaper Engine-era server task, registers the
-weekly refresh + at-logon tasks, adds a Start Menu shortcut, offers to set
-up OpenRGB, and starts the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
-shortcut (leaves wallpapers, config and packages alone).
+To uninstall: `install.bat -Uninstall` (it asks before deleting anything you
+might want to keep), then delete the folder.
 
-**Full library or lightweight?** If your wallpaper folder is empty, the
-installer asks:
+## Using it
 
-- **Lightweight (streaming)** - nothing to render. The host fetches cards
-  from Scryfall as it goes, renders them at your monitor's size with the
-  same look as the full library, and keeps a rolling cache (default 300 MB,
-  `stream_cache_mb`; oldest evicted) under `%LOCALAPPDATA%\MTGWallpapers`.
-  Offline, it keeps cycling what's cached. `"stream_query"` limits it to any
-  Scryfall search, e.g. `"set:dsk"` or `"t:dragon"`. Good for laptops and
-  small drives. Force it with `install.bat -Lightweight`.
-- **Full library** - renders every unique card art up front with
-  `mtg_wallpapers.py` (tens of GB, several hours) and refreshes weekly.
-  `install.bat -Full` switches back.
-
-Either way, a card you ask for that isn't on disk yet (Show a card, the
-command line, or Follow Scryfall on a printing you don't have) is fetched
-from Scryfall on the spot.
-
-Once running, everything lives in the **tray icon** (the planeswalker
-symbol, black or white to match your taskbar; may be in the `^` overflow) -
-right-click for:
+Everything is in the tray icon's right-click menu:
 
 | Menu item | What it does |
 | --- | --- |
-| *(status line)* | What each RGB backend is doing, e.g. `OpenRGB: 6 devices  \|  Razer: connected` |
-| RGB sync | Claims OpenRGB + Razer Chroma devices and drives them from the primary monitor's card; untick to hand them back to iCUE/L-Connect/Synapse. Saved to `host_config.json` |
-| Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color); also shows ticked while a card is held - untick to release |
-| Show a card... | Search for a card and put it on all monitors or one - see below |
-| Skip to next card | Advances every monitor now, even while paused (and releases holds) |
-| Set up OpenRGB... | Shown until OpenRGB is set up - runs `setup-openrgb.ps1` |
-| Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
-| Restart | Restarts the host in place |
-| Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
+| *(status line)* | What RGB sync is doing, e.g. `OpenRGB: 3 devices  \|  Razer: connected` |
+| RGB sync | Turns lighting sync on/off. Off hands your lights back to Synapse / iCUE / L-Connect |
+| Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
+| Show a card... | Search for any card and show it on all monitors or one |
+| Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |
+| Skip to next card | Advances every monitor now |
+| Set up OpenRGB... | Shown until OpenRGB is set up |
+| Open config file / Open log file | Settings and diagnostics in your default editor |
+| Install update / What's new... | Shown when an update is available - see [Updates](#updates) |
+| Check for updates / Restart / Quit | |
 
-**Showing a specific card:** tray -> *Show a card...* opens a search window:
-type part of a name, pick a printing (there's a preview), then choose
-*All monitors* or *Monitor 1/2/...* (numbered left to right), *Now* or *Up
-next*, and optionally *Hold until resumed*. On all monitors a double-faced
-card puts its front on monitor 1 and back on monitor 2; a single card goes
-on every monitor. *Now* gives it a full interval before rotation carries
-on; *Hold* keeps it until you untick Pause or Skip. The lights follow
-whatever's on the primary monitor, as always.
+**Show a card:** type part of a name, pick a printing (there's a preview),
+and choose *All monitors* or one monitor (numbered left to right), *Now* or
+*Up next*, and optionally *Hold until resumed*. On all monitors a
+double-faced card spreads front-to-back across them; a single card goes on
+every monitor. Cards you don't have locally are fetched from Scryfall.
 
-**Follow Scryfall** (tray toggle, off by default): while you're looking at
-a card on [Scryfall](https://scryfall.com), that exact printing shows on
-your primary monitor (`"scryfall_target": "all"` for every monitor) and the
-lights follow it. It holds while you stay on Scryfall and hands back to the
-rotation when you leave. Printings that aren't in your wallpaper folder
-fall back to another printing of the same card.
+**Follow Scryfall:** while you're looking at a card on scryfall.com, that
+exact printing goes on your primary monitor (or all of them, with
+`"scryfall_target": "all"`) and your lights follow it; rotation resumes
+when you leave. It needs the small browser extension in this folder:
+open `edge://extensions` (or `chrome://extensions`), turn on *Developer
+mode*, click *Load unpacked* and choose the `browser-extension` folder.
+The extension can only see scryfall.com addresses, and sends just the set
+code and collector number of the card in your active tab to this app on
+your own computer. (Without the extension, the app falls back to reading
+the active window's title, which works in browsers that put the page title
+there - not with Edge workspaces.)
 
-It needs to know which Scryfall card you're on, two ways:
+## RGB sync
 
-- **The browser extension (recommended, Edge or Chrome):** open
-  `edge://extensions` (or `chrome://extensions`), turn on *Developer mode*,
-  click *Load unpacked* and pick this project's `browser-extension` folder.
-  It reports only your active tab's Scryfall card (set + number) to the host
-  on `127.0.0.1` (first free port of 8766/18766/28766/38766), and can't see
-  any other site's URLs. Works with Edge
-  workspaces and whichever window has focus.
-- **Window titles (fallback, no install):** the host reads the active
-  window's title once a second; Scryfall card titles include the set code
-  and number. Doesn't work where the browser doesn't put the page title in
-  the window title - Edge workspaces, for one. Titles that aren't Scryfall
-  card pages are ignored and never logged.
+RGB sync is off until you turn it on in the tray. When it's on, the color
+of the card on your primary monitor goes to:
 
-The same from the command line (or anything that can run a command or
-write a file - Stream Deck, Home Assistant, n8n, Task Scheduler):
+- **Razer devices** - through Razer Synapse's Chroma SDK. Needs Synapse
+  running with *Chroma Connect* enabled. Nothing else to install.
+- **Everything else** (Corsair and Lian Li fans and controllers, RGB RAM,
+  motherboard lighting, ...) - through [OpenRGB](https://openrgb.org/).
+  *Set up OpenRGB...* in the tray (also offered by the installer) installs
+  it if needed and registers it to run with administrator rights, which RAM
+  and motherboard lighting require, without a UAC prompt each time. The app
+  starts OpenRGB only while sync is on. A device has to appear in OpenRGB's
+  own device list to be synced.
+
+Each Razer device is driven by exactly one of the two: Synapse when it's
+available, otherwise OpenRGB.
+
+**Your lighting when sync is off.** Turning sync off hands Razer back to
+Synapse. For everything OpenRGB drives, the dependable way to get your
+normal look back is an OpenRGB profile: open OpenRGB from the Start Menu
+with *Run as administrator* (end any running OpenRGB in Task Manager
+first), set each device how you like it, and save it with *Profiles -> Save
+Profile* as **`MTG Wallpapers Off`**. The app loads it every time sync turns
+off. Without that profile it restores what it can, but some controllers
+don't report their previous state.
+
+**Tips**
+
+- Other RGB apps (iCUE, L-Connect, MSI Center, Aura) can fight OpenRGB for
+  the same device while sync is on - if lights flicker, close them or turn
+  off their control of that device.
+- Addressable headers (e.g. MSI JRAINBOW) can't report how many LEDs are
+  attached; the app gives unconfigured ones 60, which is plenty for one
+  solid color. Set the real size in OpenRGB (*Edit Device*) before saving
+  your off profile.
+- If a device stays dark, try forcing its mode:
+  `"openrgb_modes": {"<device name as shown in OpenRGB>": "static"}`.
+
+## Streaming or full library
+
+| | Streaming (default) | Full library |
+| --- | --- | --- |
+| Disk | ~300 MB cache (configurable) | Tens of GB |
+| Setup | Nothing to render | Several hours to render |
+| Offline | Cycles what's cached | Everything available |
+| Updates | Always current - fetched from Scryfall | Weekly refresh task |
+
+Streaming renders each card at your monitor's resolution with exactly the
+same look as the full library. `"stream_query"` limits it to any Scryfall
+search, e.g. `"set:dsk"` or `"t:dragon"`. Switch with `install.bat -Full` or
+`install.bat -Lightweight`.
+
+## Updates
+
+The app checks GitHub every few hours and tells you when there's an
+update. **It never installs one by itself.** *What's new...* in the tray
+opens exactly what changed (the release notes, or the commits for a git
+install) so you can review it first; *Install update* applies it, installs
+any new packages, checks the new version starts, and restarts. Your
+settings, logs and caches are left alone. Turn checking off with
+`"update_checks": false`.
+
+## Settings
+
+Settings live in `host_config.json` next to the app (tray -> *Open config
+file*). Changes apply within a few seconds (only `scryfall_ports` needs tray -> *Restart*). It's plain
+JSON, so Windows paths need doubled backslashes (`"C:\\Users\\you\\Pictures"`)
+or forward slashes (`"C:/Users/you/Pictures"`); if the file has a mistake,
+the log says which line and the defaults are used.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `library_mode` | `"auto"` | `"stream"`, `"local"` (full library), or `"auto"`: the library if it has images, else streaming |
+| `wallpaper_dir` | `null` | Full library folder (default `%MTG_WALLPAPER_DIR%\wallpapers`, else `C:\MTGWallpapers\wallpapers`) |
+| `stream_cache_dir` | `null` | Streaming cache folder (default `%MTG_WALLPAPER_DIR%\stream-cache`) |
+| `stream_cache_mb` | `300` | Streaming cache size limit; oldest cards are removed first |
+| `stream_query` | `""` | Optional Scryfall search to stream from |
+| `interval_seconds` | `60` | Time each card stays on screen |
+| `transition_seconds` | `1.5` | Cross-fade length |
+| `transition_fps` | `30` | Cross-fade frame rate (slower PCs show fewer frames, never a longer fade) |
+| `shuffle` | `true` | Random order (no repeats among the last 20); `false` steps through by name |
+| `rotation_mode` | `"sync"` | `"sync"`: all monitors change together; `"cascade"`: one after another, left to right |
+| `cascade_seconds` | `3` | Delay between monitors in cascade mode |
+| `dfc_pairs` | `true` | Double-faced cards: front on one monitor, back on the next |
+| `rgb_override_enabled` | `false` | RGB sync on/off (the tray toggle) |
+| `led_saturationboost` | `1.4` | Makes LED colors more vivid than the art's average |
+| `razer_via` | `"auto"` | `"synapse"` or `"openrgb"` to force which one drives Razer devices |
+| `razer_release` | `"delete"` | `"none_then_delete"` if Synapse keeps showing the last color after sync turns off |
+| `openrgb_off_profile` | `"MTG Wallpapers Off"` | OpenRGB profile loaded when sync turns off |
+| `openrgb_modes` | `{}` | Per-device OpenRGB mode overrides, `{"Device name": "static"}` |
+| `openrgb_default_zone_size` | `60` | LEDs given to addressable zones left at 0 (`0` leaves them alone) |
+| `scryfall_follow` | `false` | Follow Scryfall on/off (the tray toggle) |
+| `scryfall_target` | `"primary"` | `"all"` to show followed cards on every monitor |
+| `scryfall_ports` | `[8766, 18766, 28766, 38766]` | Local ports tried for the browser extension (must match `browser-extension/background.js`) |
+| `update_checks` | `true` | Look for updates every few hours |
+| `pin_strategy` | `"auto"` | Troubleshooting only - how windows are placed behind the desktop icons |
+
+## Command line and automation
+
+Anything that can run a command - Stream Deck, Home Assistant, Task
+Scheduler, a script - can drive the running app:
 
 ```
 python host_app.py find delver
-python host_app.py show "Delver of Secrets"                 # all monitors, now
+python host_app.py show "Delver of Secrets"                  # all monitors, now
 python host_app.py show "Lightning Bolt" --set M10 --monitor 2 --hold
-python host_app.py show "Insectile Aberration" --monitor 1  # a back face, by name
-python host_app.py show "Shock" --next                      # queue for the next change
-python host_app.py resume                                   # release holds / unpause
+python host_app.py show "Insectile Aberration" --monitor 1   # a back face, by name
+python host_app.py show "Shock" --next                       # queue for the next change
+python host_app.py resume                                    # release holds / unpause
 python host_app.py skip
 ```
 
-These drop a small JSON request into `requests\` that the running host
-picks up within a second, e.g. `{"card": "Delver of Secrets", "monitor": 2,
-"hold": true}` (keys: `action` show/resume/skip, `card`, `set`, `file`,
-`face`, `monitor` all or 1..N, `when` now/next, `hold`).
+Each command drops a small JSON file into the `requests` folder, which the
+app picks up within a second - so anything that can write a file works
+too, e.g. `{"card": "Delver of Secrets", "monitor": 2, "hold": true}`
+(keys: `action` = show/resume/skip, `card`, `set`, `file`, `face`, `monitor`
+= `"all"` or 1..N, `when` = now/next, `hold`).
 
-**Updating:** the host checks GitHub every few hours and tells you when
-there's an update - it never installs one by itself. Right-click the tray
-icon: *What's new...* opens exactly what changed (the commits, or the
-release notes) so you can review it, and *Install update* applies it,
-installs any new packages, checks the new version loads, and restarts.
-Git installs update with `git pull` under the hood (and refuse if you've
-edited tracked files); release-zip installs download the new release's zip
-and copy it over, leaving your settings, logs and caches alone.
-`"update_checks": false` turns the checking off entirely. (Running
-`git pull` yourself works too - the host notices its code changed, checks
-it loads, and restarts.)
+## Privacy
 
-RGB sync is off until you turn it on. It uses two backends:
+- **Scryfall**: card data and images are fetched from Scryfall's API and
+  image servers (identifying this app in the User-Agent, as Scryfall asks).
+- **GitHub**: update checks read this repository's latest release or
+  commits. Turn off with `"update_checks": false`.
+- **Nothing else leaves your computer.** No telemetry, no accounts.
+- The browser-extension listener only accepts connections from your own
+  computer, and only from the extension.
+- With Follow Scryfall on, the app reads the active window's title once a
+  second; titles that aren't Scryfall card pages are ignored and never
+  logged or stored.
 
-- **Razer** - through Synapse directly. Needs Synapse 3 running with
-  Chroma Connect enabled; nothing to install.
-- **Everything else** (Corsair, Lian Li, RAM, motherboard, case) - through
-  [OpenRGB](https://openrgb.org/). `setup-openrgb.ps1` (offered by the
-  installer, or *Set up OpenRGB...* in the tray) installs it with winget
-  if needed and registers an elevated, on-demand task for it - RAM and
-  motherboard lighting need administrator access, and the task means no
-  UAC prompt each time. The host starts OpenRGB only when RGB sync turns
-  on; with sync off it never runs, so iCUE / L-Connect keep full control.
-  It runs as a background server with no window or tray icon, and stays
-  running until you end it (Task Manager). Anything that doesn't show up
-  in OpenRGB's own device list can't be synced.
+## Troubleshooting
 
-Razer gear is driven by exactly one of the two at a time: Synapse if it
-grants a Chroma session, otherwise OpenRGB. Force either with
-`"razer_via": "synapse"` or `"openrgb"` in `host_config.json`. OpenRGB drives
-motherboards in Static mode and everything else in Direct mode; if a
-device stays dark, `"openrgb_modes": {"<name as shown in OpenRGB>": "static"}`
-(or `"direct"`) overrides it.
+Start with the log: tray -> *Open log file* (`host_app.log` in the app
+folder). It records which monitors were found, how the windows were placed,
+what each RGB backend did, and any errors.
 
-**What your lights do when sync turns off:** OpenRGB can only restore what
-it read from each device when sync took over, and many controllers don't
-report what their vendor software (MSI Center, iCUE, ...) had set, so the
-restore can come back wrong (off, or plain white). For a dependable resting
-look, save it once as an OpenRGB profile named **MTG Wallpapers Off** (or
-change `openrgb_off_profile`); the host loads it every time sync turns off.
-Since the background server has no window: end OpenRGB in Task Manager,
-open it from the Start Menu with *Run as administrator*, set each device's
-mode, *Profiles -> Save Profile*, then close it. Razer goes back to Synapse when
-the Chroma session closes; if your Synapse version leaves the last color
-showing, try `"razer_release": "none_then_delete"`.
+- **Wallpaper covers the desktop icons, or icons aren't visible**: the log's
+  "Pinning" lines show what happened. If placing the windows behind the
+  icons fails on your Windows build, the app keeps them behind every other
+  window instead - please open an issue with those log lines.
+- **No cards appear in streaming mode**: Scryfall must be reachable; the
+  log says if it isn't. The cache keeps working offline once it has cards.
+- **Follow Scryfall does nothing**: check the extension is loaded, and look
+  for a "listening for the browser extension" line in the log.
+- **Plugged in or removed a monitor**: tray -> *Restart*.
 
-Addressable headers (MSI JRAINBOW and the like) have no way to report how
-many LEDs are attached, and a header OpenRGB has at 0 LEDs gets no color at
-all - fans and coolers on it stay dark. Sync gives any such zone 60 LEDs
-(`openrgb_default_zone_size`; extra is harmless for one solid color). Size
-them in OpenRGB (*Edit Device*) before saving your off profile too, or that
-profile will leave them dark.
-
-If a backend isn't reachable when you turn sync on, a tray notification
-says which and why. iCUE or L-Connect running alongside OpenRGB can fight
-it for the same hardware while sync is on; if lights flicker, close them.
-
-**Multiple monitors:** each monitor shows its own card. With
-`"rotation_mode": "sync"` (the default) they all change together; `"cascade"`
-changes them one after another, left to right, `cascade_seconds` apart.
-With `"dfc_pairs": true` (default), when a double-faced card comes up its
-front shows on the leftmost monitor and its back on the one to its right -
-flipping together in sync mode, or the back following a beat later in
-cascade mode.
-
-Editing `host_config.json` by hand: it's plain JSON, so a Windows path
-needs doubled backslashes (`"C:\\Users\\you\\wallpapers"`) or forward
-slashes (`"C:/Users/you/wallpapers"`). An invalid file is logged (with the
-offending line) and the host falls back to defaults. Changes are picked up
-within ~5 seconds, no restart needed.
-
-### Renderer settings (full-library mode)
-
-Renderer settings live as plain constants in the "Configuration" section
-near the top of `mtg_wallpapers.py` (canvas size, fill style, etc.) - edit
-them directly.
-
-## Status
-
-Working toward a first public release. Done: GitHub-readiness cleanup,
-the standalone host (no browser/webview), the OpenRGB + Razer Chroma RGB
-rework, per-monitor windows, Windows 11 24H2-aware desktop pinning, the
-tray applet and the installer.
-
-Tested in CI-style conditions only (no display, no RGB hardware): see
-`tests/`. Still to be confirmed on real hardware - desktop pinning across
-Windows builds, mixed-DPI multi-monitor layouts, and actual device control
-through OpenRGB and Synapse. If pinning fails, the host logs it and keeps
-the slideshow behind all other windows rather than on top of them. Known
-limitation: plugging/unplugging a monitor needs a restart (tray -> Quit,
-then the Start Menu shortcut).
-
-
-## Tests
+## For developers
 
 ```
-pip install pytest
+pip install -r requirements.txt -r requirements-host.txt pytest
 python -m pytest
 ```
 
-Covers config parsing, image picking/fitting, color sampling, the tray
-menu wiring, the RGB worker's ordering, and the RGB backends against fake
-devices. The icon test needs the Mana font cached (run `mtg_wallpapers.py`
-once) and is skipped otherwise.
+CI runs the tests on Windows (Python 3.9 and 3.13) and Linux. To release:
+bump `VERSION`, commit, and push a matching tag (`git tag v1.0.0 && git push
+origin v1.0.0`); the Release workflow tests it and publishes the zip.
+
+| File | |
+| --- | --- |
+| `host_app.py` | The app: per-monitor windows, desktop pinning, rotation, tray, requests, Follow Scryfall, updates |
+| `rgb_sync.py` | OpenRGB + Razer Chroma backends behind one on/off switch |
+| `stream.py` | Streaming mode: fetch and render cards from Scryfall into a rolling cache |
+| `updater.py` | Update checks and installs for git and release-zip installs (check-and-prompt only) |
+| `mtg_wallpapers.py` | Renderer: Scryfall bulk data -> one wallpaper per card art; used by streaming too |
+| `rotation_overrides.py` | Manual rotation fixes for art Scryfall stores sideways |
+| `install.bat` / `install.ps1` | Installer and `-Uninstall` |
+| `setup-openrgb.ps1` | OpenRGB install + elevated on-demand task |
+| `host.bat`, `register-host-task.ps1`, `update.bat`, `register-task.ps1` | Launcher and scheduled tasks |
+| `browser-extension/` | Follow Scryfall extension (Edge/Chrome) |
+| `tools/` | Art-rotation audit tooling |
+| `tests/` | pytest suite |
+
+The scripts find each other by relative path, so they stay together in one
+flat folder.
 
 ## Credits
 
 Card data and images from [Scryfall](https://scryfall.com). Set symbols
-rendered from [Keyrune](https://keyrune.andrewgioia.com/); mana symbols and
-the tray's planeswalker symbol from [Mana](https://mana.andrewgioia.com/),
-both by Andrew Gioia. Magic: The
-Gathering is a trademark of Wizards of the Coast; see `LICENSE` for the fan
-content notice.
+from [Keyrune](https://keyrune.andrewgioia.com/); mana symbols and the
+tray's planeswalker symbol from [Mana](https://mana.andrewgioia.com/), both
+by Andrew Gioia.
+
+MTG Wallpapers is unofficial Fan Content permitted under the Fan Content
+Policy. Not approved/endorsed by Wizards. Portions of the materials used
+are property of Wizards of the Coast. ©Wizards of the Coast LLC. See
+`LICENSE`.

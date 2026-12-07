@@ -23,7 +23,7 @@ SOFTWARE.
 ---
 
 Card data and card images are provided by Scryfall (scryfall.com) under
-their bulk data terms (https://scryfall.com/docs/api/bulk-data). Scryfall is
+the terms of their API and bulk data (https://scryfall.com/docs/api). Scryfall is
 not endorsed by or affiliated with this project. Magic: The Gathering card
 art and names are property of Wizards of the Coast; this project is
 unofficial Fan Content permitted under the Wizards of the Coast Fan Content

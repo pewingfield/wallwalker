@@ -92,8 +92,39 @@ if ($Uninstall) {
     try { Remove-TaskIfPresent "MTG Wallpapers OpenRGB" }
     catch { Write-Host "  Couldn't remove the 'MTG Wallpapers OpenRGB' task without admin - remove it in Task Scheduler (OpenRGB itself is left installed)." -ForegroundColor Yellow }
     if (Test-Path $shortcutPath) { Remove-Item $shortcutPath; Write-Host "  Removed Start Menu shortcut" }
+
+    # What this project downloaded or generated on this machine. The full
+    # library (if any) is asked about separately - it can take hours to rebuild.
+    $root = if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_DIR } else { "C:\MTGWallpapers" }
+    $cfgNow = $null
+    if (Test-Path $configPath) { try { $cfgNow = Get-Content $configPath -Raw | ConvertFrom-Json } catch { } }
+    $cache = if ($cfgNow -and $cfgNow.stream_cache_dir) { $cfgNow.stream_cache_dir } else { Join-Path $root "stream-cache" }
+    $generated = @($cache, (Join-Path $root ".meta")) | Where-Object { Test-Path -LiteralPath $_ }
+    if ($generated) {
+        Write-Host "  Downloaded/generated data (streaming cache, fonts, Scryfall metadata):"
+        $generated | ForEach-Object { Write-Host "    $_" }
+        $ans = Read-Host "  Delete it? [Y/n]"
+        if ($ans -eq "" -or $ans -match "^[Yy]") {
+            $generated | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue }
+            Write-Host "  Deleted."
+        }
+    }
+    $library = Join-Path $root "wallpapers"
+    if (Test-Path -LiteralPath $library) {
+        $ans = Read-Host "  Also delete the rendered wallpaper library at $library? (rebuilding takes hours) [y/N]"
+        if ($ans -match "^[Yy]") { Remove-Item -LiteralPath $library -Recurse -Force -ErrorAction SilentlyContinue; Write-Host "  Deleted." }
+    }
+    # Remove the install root itself only if that left it empty.
+    if ((Test-Path -LiteralPath $root) -and -not (Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $root -Force
+    }
+    if ([Environment]::GetEnvironmentVariable("MTG_WALLPAPER_DIR", "User")) {
+        [Environment]::SetEnvironmentVariable("MTG_WALLPAPER_DIR", $null, "User")
+        Write-Host "  Removed the MTG_WALLPAPER_DIR user environment variable"
+    }
     Write-Host ""
-    Write-Host "Done. Wallpapers, host_config.json and installed Python packages were left in place."
+    Write-Host "Done. This folder (with host_config.json), OpenRGB and the installed Python packages were left in place;"
+    Write-Host "delete this folder yourself to finish removing it."
     exit 0
 }
 

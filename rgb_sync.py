@@ -183,9 +183,17 @@ class OpenRGBBackend:
                 skipped.append(device.name)
                 continue
             try:
-                for zone_name, size in size_unconfigured_zones(device, self.default_zone_size):
+                resized = size_unconfigured_zones(device, self.default_zone_size)
+                for zone_name, size in resized:
                     log.info("OpenRGB: %s zone %s had 0 LEDs - sized to %d so it gets color",
                              device.name, zone_name, size)
+                if resized:
+                    # Zone.resize() refreshes only the zone; the device keeps
+                    # its old LED list, and set_color() sends one color per
+                    # LED in that list - so without this the resized zones
+                    # still got nothing (what kept the fans on their last color).
+                    device.update()
+                    log.info("OpenRGB: %s now has %d LEDs", device.name, len(device.leds))
             except Exception as exc:
                 log.warning("OpenRGB: couldn't size zones on %s: %s", device.name, exc)
             target = choose_mode(device, self.mode_overrides)

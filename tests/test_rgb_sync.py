@@ -373,3 +373,24 @@ def test_unconfigured_addressable_zones_get_sized():
     assert rgb_sync.size_unconfigured_zones(device, 60) == [("JRAINBOW1", 60), ("JRAINBOW2", 60), ("Tiny", 20)]
     assert resized == [("JRAINBOW1", 60), ("JRAINBOW2", 60), ("Tiny", 20)]
     assert rgb_sync.size_unconfigured_zones(device, 0) == []
+
+
+
+def test_device_refreshed_after_zone_resize_so_pushes_cover_new_leds(monkeypatch):
+    class Zone:
+        def __init__(self, name, leds):
+            self.name, self.leds = name, [None] * leds
+
+        def resize(self, size):
+            self.leds = [None] * size
+
+    board = _Device(0, "MSI board", ["Direct", "Static"])
+    board.zones = [Zone("JRGB1", 1), Zone("JRAINBOW1", 0)]
+    board.data = types.SimpleNamespace(zones=[types.SimpleNamespace(leds_min=1, leds_max=1),
+                                              types.SimpleNamespace(leds_min=0, leds_max=200)])
+    board.leds = [None]                     # stale: only JRGB1
+    updates = []
+    board.update = lambda: (updates.append(1), setattr(board, "leds", [None] * (1 + 60)))
+    backend = _openrgb_with(monkeypatch, [board])
+    backend.start()
+    assert updates and len(board.leds) == 61  # device re-read after the resize

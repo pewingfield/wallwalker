@@ -1,11 +1,15 @@
 {
-  "server_url": "http://127.0.0.1:8765/",
+  "wallpaper_dir": null,
   "interval_seconds": 60,
   "transition_seconds": 1.5,
+  "transition_fps": 30,
   "shuffle": true,
+  "rgb_override_enabled": false,
+  "led_saturationboost": 1.4,
+
+  "server_url": "http://127.0.0.1:8765/",
   "show_debug_swatches": false,
   "icue_enable": true,
   "icue_brightnessdecrease": 0,
-  "led_mode": "bands",
-  "led_saturationboost": 1.4
+  "led_mode": "bands"
 }

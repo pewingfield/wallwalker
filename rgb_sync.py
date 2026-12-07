@@ -1,0 +1,233 @@
+"""
+Direct RGB device sync - OpenRGB (Corsair/Lian Li fans, RAM, case
+controllers) + the Razer Chroma SDK (keyboard/mouse/peripherals),
+replacing Wallpaper Engine's LED plugin bridge entirely (phase 3 of the
+decoupling project - see the README).
+
+Why two backends instead of pushing everything through one: OpenRGB's own
+Razer device support is partial and fights with Razer Synapse for
+ownership of the same hardware if both try to drive it at once. Keeping
+Razer on its own SDK path means Synapse stays the sole owner of Razer
+hardware whenever this is OFF - which is the normal, default state, since
+Razer is meant to stay in charge of day-to-day personal lighting - and
+this module only takes over when explicitly toggled on.
+
+Ownership model, the important part: start() actively CLAIMS both
+backends (OpenRGB devices switched to "Direct" mode; a Razer Chroma SDK
+session opened), push(rgb) sends one update to whichever backends are
+currently live, and stop() releases both - OpenRGB devices restored to
+whatever mode they were in before start() touched them, and the Razer
+session explicitly closed so Synapse resumes immediately rather than
+waiting out a heartbeat timeout. stop() is always safe to call, even if
+start() only partly succeeded (e.g. OpenRGB running but Synapse isn't) -
+never leaves a device half-claimed.
+"""
+import json
+import logging
+import threading
+import urllib.error
+import urllib.request
+
+log = logging.getLogger("rgb_sync")
+
+try:
+    from openrgb import OpenRGBClient
+    from openrgb.utils import RGBColor
+    _HAS_OPENRGB = True
+except ImportError:
+    _HAS_OPENRGB = False
+
+RAZER_CHROMA_BASE = "http://localhost:54235"
+
+
+class OpenRGBBackend:
+    """Talks to a running OpenRGB app's SDK server - enable it in OpenRGB
+    under Settings -> SDK Server, default port 6742. Controls every
+    device OpenRGB itself already detects, which in practice is where the
+    Corsair and Lian Li fan/RAM/case controllers live that Wallpaper
+    Engine's LED plugin wasn't reaching."""
+
+    def __init__(self, host="127.0.0.1", port=6742):
+        self.host = host
+        self.port = port
+        self.client = None
+        self._saved_modes = {}
+
+    def start(self):
+        if not _HAS_OPENRGB:
+            log.warning("openrgb-python not installed - skipping OpenRGB backend "
+                        "(pip install -r requirements-host.txt)")
+            return False
+        try:
+            self.client = OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
+        except Exception as exc:
+            log.warning("Could not connect to OpenRGB SDK server at %s:%s (%s) - "
+                        "is OpenRGB running with the SDK server enabled?",
+                        self.host, self.port, exc)
+            self.client = None
+            return False
+
+        claimed = 0
+        for device in self.client.devices:
+            try:
+                self._saved_modes[device.id] = device.active_mode
+                device.set_mode("Direct")
+                claimed += 1
+            except Exception as exc:
+                log.warning("Could not switch %s to Direct mode: %s", device.name, exc)
+        log.info("OpenRGB: claimed %d of %d device(s)", claimed, len(self.client.devices))
+        return claimed > 0
+
+    def push(self, rgb):
+        if not self.client:
+            return
+        color = RGBColor(*rgb)
+        for device in self.client.devices:
+            try:
+                device.set_color(color)
+            except Exception as exc:
+                log.debug("OpenRGB push failed for %s: %s", device.name, exc)
+
+    def stop(self):
+        if not self.client:
+            return
+        for device in self.client.devices:
+            try:
+                mode_id = self._saved_modes.get(device.id)
+                if mode_id is not None:
+                    device.set_mode(mode_id)
+            except Exception as exc:
+                log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
+        try:
+            self.client.disconnect()
+        except Exception:
+            pass
+        self.client = None
+        self._saved_modes = {}
+        log.info("OpenRGB: released devices")
+
+
+class RazerChromaBackend:
+    """Talks to the local Razer Chroma SDK REST service that Synapse 3's
+    Chroma Connect exposes on localhost. Registering a session takes over
+    Chroma effects on every Chroma-enabled device until the session is
+    closed or its heartbeat lapses (about 1 second), at which point
+    Synapse resumes control on its own - so even a hard crash of this
+    process hands Razer back within a second or two, no extra
+    bookkeeping required."""
+
+    APP_INFO = {
+        "title": "MTG Wallpapers",
+        "description": "Ambient color sync from the MTG wallpaper slideshow",
+        "author": {"name": "Phil Wingfield", "contact": ""},
+        "device_supported": ["keyboard", "mouse", "mousepad", "headset", "keypad", "chromalink"],
+        "category": "application",
+    }
+
+    def __init__(self, base_url=RAZER_CHROMA_BASE):
+        self.base_url = base_url
+        self.session_uri = None
+        self._heartbeat_timer = None
+
+    @staticmethod
+    def _post(url, payload, method="POST"):
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read())
+
+    def start(self):
+        try:
+            resp = self._post(f"{self.base_url}/razer/chromasdk", self.APP_INFO)
+            self.session_uri = resp.get("uri")
+        except Exception as exc:
+            log.warning("Could not reach the Razer Chroma SDK service (%s) - "
+                        "is Synapse 3 running with Chroma Connect enabled?", exc)
+            self.session_uri = None
+            return False
+        if self.session_uri:
+            self._start_heartbeat()
+            log.info("Razer Chroma: session opened")
+        return bool(self.session_uri)
+
+    def _start_heartbeat(self):
+        def beat():
+            if not self.session_uri:
+                return
+            try:
+                self._post(f"{self.session_uri}/heartbeat", {}, method="PUT")
+            except Exception as exc:
+                log.debug("Razer heartbeat failed: %s", exc)
+            self._heartbeat_timer = threading.Timer(1.0, beat)
+            self._heartbeat_timer.daemon = True
+            self._heartbeat_timer.start()
+        beat()
+
+    def push(self, rgb):
+        if not self.session_uri:
+            return
+        r, g, b = rgb
+        color = r | (g << 8) | (b << 16)  # Chroma packs color as 0x00BBGGRR
+        effect = {"effect": "CHROMA_STATIC", "param": {"color": color}}
+        for endpoint in ("keyboard", "mouse", "mousepad", "headset", "keypad"):
+            try:
+                self._post(f"{self.session_uri}/{endpoint}", effect)
+            except Exception as exc:
+                log.debug("Razer push failed for %s: %s", endpoint, exc)
+
+    def stop(self):
+        if self._heartbeat_timer:
+            self._heartbeat_timer.cancel()
+            self._heartbeat_timer = None
+        if self.session_uri:
+            try:
+                req = urllib.request.Request(self.session_uri, method="DELETE")
+                urllib.request.urlopen(req, timeout=2)
+            except Exception:
+                pass
+        self.session_uri = None
+        log.info("Razer Chroma: session closed")
+
+
+class RgbSync:
+    """The single ON/OFF toggle this whole module exists to provide.
+    enabled=False (the default) never touches either backend - Synapse,
+    iCUE, and L-Connect keep doing whatever they already do. enabled=True
+    claims both backends and starts accepting push(rgb) calls; flipping
+    back to False releases both cleanly, every time, even if only one
+    backend was actually reachable."""
+
+    def __init__(self):
+        self.openrgb = OpenRGBBackend()
+        self.razer = RazerChromaBackend()
+        self.enabled = False
+        self._lock = threading.Lock()
+
+    def set_enabled(self, enabled):
+        enabled = bool(enabled)
+        with self._lock:
+            if enabled == self.enabled:
+                return self.enabled
+            # Each backend call is isolated: one backend failing to
+            # start or stop (Synapse not running, OpenRGB closed, a
+            # transient socket error) must never stop the other backend
+            # from being handled, and must never leave self.enabled out
+            # of sync with reality - that's the "always safe to call,
+            # never half-claimed" guarantee the class docstring makes.
+            for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+                try:
+                    backend.start() if enabled else backend.stop()
+                except Exception:
+                    log.exception("%s backend failed to %s", name, "start" if enabled else "stop")
+            self.enabled = enabled
+            return self.enabled
+
+    def push(self, rgb):
+        with self._lock:
+            if not self.enabled:
+                return
+            for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+                try:
+                    backend.push(rgb)
+                except Exception:
+                    log.exception("%s backend failed to push a color", name)

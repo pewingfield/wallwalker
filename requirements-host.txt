@@ -1,8 +1,8 @@
-# Only needed for host_app.py (the standalone desktop host, phase 2 of the
-# Wallpaper-Engine decoupling). mtg_wallpapers.py and serve_wallpapers.py
-# don't need any of this - see requirements.txt for those.
-pywebview>=5.0
-
-# pywebview's Windows backends (edgechromium/mshtml) both need these.
-pywin32>=306; sys_platform == "win32"
-pythonnet>=3.0; sys_platform == "win32"
+# Only needed for host_app.py (the standalone host) and rgb_sync.py.
+# mtg_wallpapers.py (and the legacy Wallpaper Engine path: index.html +
+# serve_wallpapers.py) don't need any of this - see requirements.txt.
+#
+# host_app.py's slideshow itself needs nothing beyond requirements.txt
+# (tkinter is in the Python standard library, and it already depends on
+# Pillow) - this file is just the RGB sync backend.
+openrgb-python>=0.3.1

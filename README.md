@@ -83,8 +83,9 @@ RGB sync is off until you turn it on. It uses two backends:
   motherboard lighting need administrator access, and the task means no
   UAC prompt each time. The host starts OpenRGB only when RGB sync turns
   on; with sync off it never runs, so iCUE / L-Connect keep full control.
-  Once started it stays in the tray until you close it. Anything that
-  doesn't show up in OpenRGB's own device list can't be synced.
+  It runs as a background server with no window or tray icon, and stays
+  running until you end it (Task Manager). Anything that doesn't show up
+  in OpenRGB's own device list can't be synced.
 
 Razer gear is driven by exactly one of the two at a time: Synapse if it
 grants a Chroma session, otherwise OpenRGB. Force either with
@@ -97,9 +98,11 @@ device stays dark, `"openrgb_modes": {"<name as shown in OpenRGB>": "static"}`
 it read from each device when sync took over, and many controllers don't
 report what their vendor software (MSI Center, iCUE, ...) had set, so the
 restore can come back wrong (off, or plain white). For a dependable resting
-look, set your fans/RAM/case how you want them in OpenRGB and save it as a
-profile named **MTG Wallpapers Off** (or change `openrgb_off_profile`); the
-host loads it every time sync turns off. Razer goes back to Synapse when
+look, save it once as an OpenRGB profile named **MTG Wallpapers Off** (or
+change `openrgb_off_profile`); the host loads it every time sync turns off.
+Since the background server has no window: end OpenRGB in Task Manager,
+open it from the Start Menu with *Run as administrator*, set each device's
+mode, *Profiles -> Save Profile*, then close it. Razer goes back to Synapse when
 the Chroma session closes; if your Synapse version leaves the last color
 showing, try `"razer_release": "none_then_delete"`.
 

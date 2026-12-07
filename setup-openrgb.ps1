@@ -5,8 +5,8 @@
 # What it does:
 #   1. Installs OpenRGB with winget if it isn't already installed
 #   2. Registers an on-demand Scheduled Task, "MTG Wallpapers OpenRGB",
-#      that starts OpenRGB minimized to the tray with its SDK server on,
-#      elevated. RAM and motherboard lighting sit on the SMBus, which
+#      that starts OpenRGB as a background SDK server (no window, no tray
+#      icon), elevated. RAM and motherboard lighting sit on the SMBus, which
 #      OpenRGB can only reach as administrator; running it through a
 #      highest-privilege task means the host can start it with no UAC
 #      prompt each time.
@@ -99,7 +99,11 @@ foreach ($name in "iCUE", "LConnect3", "L-Connect 3", "LianLi.LConnect", "Lighti
         Write-Host "  if lights flicker, close it (or turn off its control of those devices)." -ForegroundColor Yellow
     }
 }
-$action = New-ScheduledTaskAction -Execute $exe -Argument "--gui --startminimized --server" -WorkingDirectory (Split-Path $exe)
+# --server alone: a headless SDK server, which is all sync needs. (The
+# tray-icon variant, --gui --startminimized --server, came up with no
+# icon when launched from the elevated task on Windows 11 25H2 - just a
+# windowless process - so there's no point asking for a GUI.)
+$action = New-ScheduledTaskAction -Execute $exe -Argument "--server" -WorkingDirectory (Split-Path $exe)
 $principal = New-ScheduledTaskPrincipal -UserId $ForUser -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
@@ -107,15 +111,16 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings `
-    -Description "Started on demand by MTG Wallpapers when RGB sync is on: OpenRGB in the tray with its SDK server enabled." | Out-Null
+    -Description "Started on demand by MTG Wallpapers when RGB sync is on: OpenRGB as a background SDK server." | Out-Null
 Write-Host "  Registered (no trigger - the wallpaper host starts it when RGB sync is turned on)"
 
 # --- 3. First run --------------------------------------------------------------
 Step "Starting OpenRGB"
 Start-ScheduledTask -TaskName $taskName
-Write-Host "  OpenRGB is starting minimized in the tray. The first launch can take a minute while it"
-Write-Host "  installs its hardware driver and detects devices - open it from the tray to check your"
-Write-Host "  fans, RAM and controllers are listed. Anything missing there can't be synced."
+Write-Host "  OpenRGB is starting in the background (no window). The first launch can take a minute while"
+Write-Host "  it installs its hardware driver and detects devices. To see which devices it found, or to"
+Write-Host "  save your 'sync off' look as the 'MTG Wallpapers Off' profile: end OpenRGB in Task Manager,"
+Write-Host "  open it from the Start Menu with 'Run as administrator', do that, then close it."
 Write-Host ""
 Write-Host "Done. Turn on RGB sync from the MTG Wallpapers tray icon." -ForegroundColor Green
 if ($Elevated) { Read-Host "Press Enter to close" | Out-Null }

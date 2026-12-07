@@ -77,6 +77,8 @@ DEFAULTS = {
     "rgb_override_enabled": False,
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
+    "scryfall_follow": False,    # show the card you're viewing on Scryfall (tray: Follow Scryfall)
+    "scryfall_target": "primary",  # primary | all
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
@@ -386,6 +388,16 @@ class Library:
         hits.sort(key=rank)
         return hits[:limit]
 
+    def find_by_setnum(self, set_code, number):
+        """The file for one exact printing ("ISD", "51"), front face for a
+        double-faced card; None if that printing isn't in the library."""
+        want = f"{set_code}-{number}".upper()
+        hits = [p for p in self.files if card_setnum(p).upper() == want]
+        if not hits:
+            return None
+        faces = self.faces_of(hits[0])
+        return faces[0] if faces else hits[0]
+
     def find_card(self, name, set_code=None):
         """Path for a card by name, optionally narrowed by set ("ISD" or
         "ISD-51"). An exact face name returns that face's own file (so the
@@ -649,6 +661,64 @@ def resolve_request(req, library, monitor_count):
     return ("show", path, target, when, bool(req.get("hold", False)))
 
 
+# "Delver of Secrets // Insectile Aberration · Innistrad (ISD) #51 · Scryfall
+# Magic The Gathering Search" - plus whatever the browser appends (" and 3
+# more pages - Personal - Microsoft Edge").
+_SCRYFALL_TITLE_RE = re.compile(
+    r"^(?P<name>.+?) \u00b7 (?P<setname>.+?) \((?P<set>[A-Za-z0-9]+)\) #(?P<num>[^\s\u00b7]+) \u00b7 Scryfall")
+
+
+def parse_scryfall_title(title):
+    """{"name", "set", "number"} for a Scryfall card page's window title,
+    else None."""
+    m = _SCRYFALL_TITLE_RE.match(title or "")
+    if not m:
+        return None
+    return {"name": m.group("name").strip(), "set": m.group("set").upper(), "number": m.group("num")}
+
+
+class ScryfallFollower:
+    """Turns a stream of foreground-window titles into actions. Pure logic.
+    feed(title) returns ("show", card) when a new Scryfall card page comes
+    to the front, ("left",) when you move off Scryfall card pages after
+    one was shown, else None. A title that mentions Scryfall but doesn't
+    parse is returned as ("unparsed", title) once, so a format change can
+    be diagnosed from the log; nothing is ever returned for other titles."""
+
+    def __init__(self):
+        self.current = None      # (set, number) of the card last shown
+        self._unparsed = None
+
+    def feed(self, title):
+        card = parse_scryfall_title(title)
+        if card:
+            key = (card["set"], card["number"])
+            if key == self.current:
+                return None
+            self.current = key
+            return ("show", card)
+        if title and "Scryfall" in title and title != self._unparsed and " #" in title:
+            self._unparsed = title
+            return ("unparsed", title)
+        if self.current is not None and not (title and "Scryfall" in title):
+            self.current = None
+            return ("left",)
+        return None
+
+
+def foreground_window_title():
+    if sys.platform != "win32":
+        return ""
+    user32 = _user32()
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
 def write_request(req):
     """Drops a request for the running host. Written to a temp name and
     renamed, so the host never reads a half-written file."""
@@ -882,6 +952,11 @@ def build_tray_icon(state):
             checked=lambda item: state["paused"] or state.get("held", lambda: False)(),
         ),
         pystray.MenuItem("Show a card...", lambda icon, item: UI_ACTIONS.put(("picker",))),
+        pystray.MenuItem(
+            "Follow Scryfall",
+            lambda icon, item: UI_ACTIONS.put(("toggle_scryfall",)),
+            checked=lambda item: bool(state["cfg"].get("scryfall_follow", False)),
+        ),
         pystray.MenuItem("Skip to next card", lambda icon, item: UI_ACTIONS.put(("skip",))),
         pystray.MenuItem(
             "Set up OpenRGB (fans, RAM, motherboard)...",
@@ -1035,6 +1110,12 @@ def _user32():
     u.GetClassNameW.restype = ctypes.c_int
     u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
     u.GetWindowRect.restype = w.BOOL
+    u.GetForegroundWindow.argtypes = []
+    u.GetForegroundWindow.restype = w.HWND
+    u.GetWindowTextLengthW.argtypes = [w.HWND]
+    u.GetWindowTextLengthW.restype = ctypes.c_int
+    u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    u.GetWindowTextW.restype = ctypes.c_int
     u.IsWindowVisible.argtypes = [w.HWND]
     u.IsWindowVisible.restype = w.BOOL
     # 64-bit Python needs the *Ptr variants; 32-bit user32 only exports the plain ones.
@@ -1591,6 +1672,15 @@ def main():
                       after=root.after, cancel=root.after_cancel)
     state["held"] = lambda: bool(rotator.held)
     picker = {"window": None}
+    scryfall_held = set()
+
+    def release_scryfall_hold():
+        """Lets rotation take back the monitors Scryfall-follow was holding;
+        the card on screen still gets a full interval."""
+        if scryfall_held:
+            rotator.held.difference_update(scryfall_held)
+            scryfall_held.clear()
+            rotator._reschedule_full_interval()
 
     def show_card(path, target, when, hold):
         """Shared by the tray picker and request files. Returns a status line."""
@@ -1676,6 +1766,34 @@ def main():
             else:
                 state["paused"] = True
                 log.info("Rotation paused")
+        elif name == "toggle_scryfall":
+            on = not state["cfg"].get("scryfall_follow", False)
+            state["cfg"] = {**state["cfg"], "scryfall_follow": on}
+            log.info("Follow Scryfall %s", "ON" if on else "OFF")
+            try:
+                save_config_value("scryfall_follow", on, state["cfg"])
+            except OSError:
+                log.exception("Could not save scryfall_follow")
+            if not on:
+                release_scryfall_hold()
+        elif name == "scryfall":
+            card = action[1]
+            rotator.library.refresh(wallpaper_dir(state["cfg"]))
+            path = (rotator.library.find_by_setnum(card["set"], card["number"])
+                    or rotator.library.find_card(card["name"].split(" // ")[0]))
+            if path is None:
+                log.info("Scryfall: %s (%s #%s) isn't in the wallpaper library", card["name"], card["set"], card["number"])
+                return
+            if state["cfg"].get("scryfall_target", "primary") == "all":
+                target = "all"
+            else:
+                target = next(i for i, w in enumerate(rotator.order) if w.is_primary)
+            release_scryfall_hold()
+            placed = rotator.display(path, target, "now", hold=True)
+            scryfall_held.update(w for w in rotator.order if rotator.order.index(w) in placed)
+            log.info("Scryfall: showing %s", ", ".join(f"monitor {i + 1}: {n}" for i, n in sorted(placed.items())))
+        elif name == "scryfall_left":
+            release_scryfall_hold()
         elif name == "picker":
             if picker["window"] is not None and picker["window"].alive():
                 picker["window"].raise_()
@@ -1799,6 +1917,32 @@ def main():
                                 "new packages."))
 
     threading.Thread(target=watch_code, daemon=True, name="watch_code").start()
+
+    def watch_scryfall():
+        # Reads only the foreground window's title, once a second, and only
+        # while Follow Scryfall is on. Titles that aren't Scryfall card
+        # pages are never logged or kept.
+        follower = ScryfallFollower()
+        while not stopping["done"]:
+            time.sleep(1)
+            if not state["cfg"].get("scryfall_follow", False):
+                follower.current = None
+                continue
+            try:
+                result = follower.feed(foreground_window_title())
+            except Exception:
+                log.debug("Reading the foreground window title failed", exc_info=True)
+                continue
+            if not result:
+                continue
+            if result[0] == "show":
+                UI_ACTIONS.put(("scryfall", result[1]))
+            elif result[0] == "left":
+                UI_ACTIONS.put(("scryfall_left",))
+            else:
+                log.info("Scryfall title not recognised (tell the developer if this is a card page): %r", result[1])
+
+    threading.Thread(target=watch_scryfall, daemon=True, name="watch_scryfall").start()
 
     try:
         root.mainloop()

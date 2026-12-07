@@ -83,6 +83,16 @@ on every monitor. *Now* gives it a full interval before rotation carries
 on; *Hold* keeps it until you untick Pause or Skip. The lights follow
 whatever's on the primary monitor, as always.
 
+**Follow Scryfall** (tray toggle, off by default): while you're looking at
+a card on [Scryfall](https://scryfall.com), that exact printing shows on
+your primary monitor (`"scryfall_target": "all"` for every monitor) and the
+lights follow it. It holds while you stay on Scryfall and hands back to the
+rotation when you leave. It works by reading the active window's title
+once a second (Scryfall titles include the set code and collector number);
+titles that aren't Scryfall card pages are ignored and never logged.
+Printings that aren't in your wallpaper folder fall back to another
+printing of the same card.
+
 The same from the command line (or anything that can run a command or
 write a file - Stream Deck, Home Assistant, n8n, Task Scheduler):
 

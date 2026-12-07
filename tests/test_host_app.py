@@ -221,7 +221,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     state = _state()
     items = _items(host_app.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
-                                        "Skip to next card",
+                                        "Follow Scryfall", "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "Open config file", "Open log file", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -238,7 +238,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
 def test_tray_status_line_and_setup_visibility(fake_pystray):
     state = _state(openrgb_ready=False)
     items = _items(host_app.build_tray_icon(state))
-    status, setup = items[0], items[5]
+    status, setup = items[0], items[6]
     assert setup.visible(None) is True
     state["openrgb_ready"] = True
     assert setup.visible(None) is False
@@ -253,7 +253,8 @@ def test_tray_clicks_only_enqueue(fake_pystray):
     for item in _items(icon):
         if item.enabled:
             item(icon)
-    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("skip",), ("setup_openrgb",),
+    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("toggle_scryfall",), ("skip",),
+                        ("setup_openrgb",),
                         ("open_config",), ("open_log",), ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
 
@@ -759,3 +760,46 @@ def test_take_requests_skips_garbage(tmp_path, monkeypatch):
     (tmp_path / "2.json").write_text('{"action": "skip"}')
     assert host_app.take_requests() == [{"action": "skip"}]
     assert list(tmp_path.iterdir()) == []
+
+
+
+# --- follow Scryfall ------------------------------------------------------
+
+EDGE_TITLE = ("Delver of Secrets // Insectile Aberration \u00b7 Innistrad (ISD) #51 \u00b7 Scryfall Magic The Gathering "
+              "Search and 2 more pages - Personal - Microsoft\u200b Edge")
+
+
+def test_parse_scryfall_title():
+    assert host_app.parse_scryfall_title(EDGE_TITLE) == {
+        "name": "Delver of Secrets // Insectile Aberration", "set": "ISD", "number": "51"}
+    assert host_app.parse_scryfall_title(
+        "Sol Ring \u00b7 Commander 2021 (c21) #263p \u00b7 Scryfall Magic The Gathering Search")["number"] == "263p"
+    assert host_app.parse_scryfall_title("lightning bolt \u00b7 Scryfall Magic The Gathering Search") is None  # search page
+    assert host_app.parse_scryfall_title("Inbox - Outlook") is None
+    assert host_app.parse_scryfall_title("") is None
+
+
+def test_scryfall_follower_show_dedupe_and_leave():
+    f = host_app.ScryfallFollower()
+    assert f.feed(EDGE_TITLE)[0] == "show"
+    assert f.feed(EDGE_TITLE) is None                                   # same card: not re-shown
+    assert f.feed("bolt \u00b7 Scryfall Magic The Gathering Search") is None  # still on Scryfall (search)
+    assert f.feed("Discord") == ("left",)
+    assert f.feed("Discord") is None
+    assert f.feed(EDGE_TITLE)[0] == "show"                              # coming back shows it again
+
+
+def test_scryfall_follower_reports_unrecognised_scryfall_titles_once():
+    f = host_app.ScryfallFollower()
+    odd = "Some Card #12 | Scryfall"
+    assert f.feed(odd) == ("unparsed", odd)
+    assert f.feed(odd) is None
+    assert f.feed("Notepad") is None                                    # other titles never surface
+
+
+def test_find_by_setnum_returns_front_of_dfc(tmp_path):
+    lib = _lib(tmp_path)
+    assert lib.find_by_setnum("ISD", "51").name == FRONT
+    assert lib.find_by_setnum("isd", "51").name == FRONT
+    assert lib.find_by_setnum("M10", "146").name == "Lightning Bolt [M10-146] aaaa0001.jpg"
+    assert lib.find_by_setnum("XXX", "1") is None

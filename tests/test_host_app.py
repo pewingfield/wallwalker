@@ -807,3 +807,39 @@ def test_find_by_setnum_returns_front_of_dfc(tmp_path):
     assert lib.find_by_setnum("isd", "51").name == FRONT
     assert lib.find_by_setnum("M10", "146").name == "Lightning Bolt [M10-146] aaaa0001.jpg"
     assert lib.find_by_setnum("XXX", "1") is None
+
+
+def test_scryfall_action_from_extension_payloads():
+    assert host_app.scryfall_action({"card": {"set": "30a", "number": "558", "slug": "mox-ruby"}}) == \
+        ("scryfall", {"name": "mox ruby", "set": "30A", "number": "558"})
+    assert host_app.scryfall_action({"left": True}) == ("scryfall_left",)
+    for bad in [None, [], {}, {"card": {"set": "ISD"}}, {"card": "ISD/51"}]:
+        assert host_app.scryfall_action(bad) is None
+
+
+def test_scryfall_listener_accepts_only_the_extension():
+    import urllib.request
+    import urllib.error
+
+    got = []
+    server = host_app.start_scryfall_listener(0, got.append)
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/scryfall"
+
+        def post(body, headers, method="POST", path="/scryfall"):
+            req = urllib.request.Request(url.replace("/scryfall", path), data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", **headers}, method=method)
+            try:
+                return urllib.request.urlopen(req, timeout=3).status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        card = {"card": {"set": "isd", "number": "51", "slug": "delver-of-secrets"}}
+        assert post(card, {"X-MTG-Wallpapers": "1"}) == 204
+        assert post(card, {}) == 403                                     # a web page can't add the header
+        assert post(card, {"X-MTG-Wallpapers": "1"}, method="OPTIONS") == 403  # no CORS preflight, ever
+        assert post({"junk": 1}, {"X-MTG-Wallpapers": "1"}) == 400
+        assert post(card, {"X-MTG-Wallpapers": "1"}, path="/other") == 403
+        assert got == [("scryfall", {"name": "delver of secrets", "set": "ISD", "number": "51"})]
+    finally:
+        server.shutdown()

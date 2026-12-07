@@ -27,6 +27,7 @@ works through - see Status below).
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
 | `host.bat` | Launches `host_app.py` headless via `pythonw` |
 | `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
+| `browser-extension/` | Edge/Chrome extension for Follow Scryfall - see below |
 | `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
 | `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
 | **Wallpaper Engine (legacy)** | |
@@ -87,11 +88,22 @@ whatever's on the primary monitor, as always.
 a card on [Scryfall](https://scryfall.com), that exact printing shows on
 your primary monitor (`"scryfall_target": "all"` for every monitor) and the
 lights follow it. It holds while you stay on Scryfall and hands back to the
-rotation when you leave. It works by reading the active window's title
-once a second (Scryfall titles include the set code and collector number);
-titles that aren't Scryfall card pages are ignored and never logged.
-Printings that aren't in your wallpaper folder fall back to another
-printing of the same card.
+rotation when you leave. Printings that aren't in your wallpaper folder
+fall back to another printing of the same card.
+
+It needs to know which Scryfall card you're on, two ways:
+
+- **The browser extension (recommended, Edge or Chrome):** open
+  `edge://extensions` (or `chrome://extensions`), turn on *Developer mode*,
+  click *Load unpacked* and pick this project's `browser-extension` folder.
+  It reports only your active tab's Scryfall card (set + number) to the host
+  on `127.0.0.1:8766`, and can't see any other site's URLs. Works with Edge
+  workspaces and whichever window has focus.
+- **Window titles (fallback, no install):** the host reads the active
+  window's title once a second; Scryfall card titles include the set code
+  and number. Doesn't work where the browser doesn't put the page title in
+  the window title - Edge workspaces, for one. Titles that aren't Scryfall
+  card pages are ignored and never logged.
 
 The same from the command line (or anything that can run a command or
 write a file - Stream Deck, Home Assistant, n8n, Task Scheduler):

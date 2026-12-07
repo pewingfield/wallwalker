@@ -79,6 +79,7 @@ DEFAULTS = {
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
     "scryfall_follow": False,    # show the card you're viewing on Scryfall (tray: Follow Scryfall)
     "scryfall_target": "primary",  # primary | all
+    "scryfall_port": 8766,       # loopback port the Follow Scryfall browser extension reports to
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
@@ -707,6 +708,69 @@ class ScryfallFollower:
             self.current = None
             return ("left",)
         return None
+
+
+def scryfall_action(payload):
+    """Maps a browser-extension report to a UI action, or None if malformed.
+    {"card": {"set", "number", "slug"}} -> ("scryfall", card dict);
+    {"left": true} -> ("scryfall_left",)."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("left"):
+        return ("scryfall_left",)
+    card = payload.get("card")
+    if not isinstance(card, dict) or not card.get("set") or not card.get("number"):
+        return None
+    name = str(card.get("slug") or "").replace("-", " ").strip()
+    return ("scryfall", {"name": name, "set": str(card["set"]).upper()[:12], "number": str(card["number"])[:12]})
+
+
+def start_scryfall_listener(port, on_action):
+    """Loopback-only HTTP endpoint for the Follow Scryfall browser extension
+    (browser-extension/). Only POST /scryfall with the X-MTG-Wallpapers
+    header is accepted: a web page can't send a custom header cross-origin
+    without a CORS preflight, and preflights are refused, so only the
+    extension (which has host permission for this address) can drive it.
+    Returns the server, or None if the port is taken."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, code):
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_OPTIONS(self):
+            self._reply(403)
+
+        def do_GET(self):
+            self._reply(404)
+
+        def do_POST(self):
+            if self.path != "/scryfall" or self.headers.get("X-MTG-Wallpapers") != "1":
+                return self._reply(403)
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 4096)
+                action = scryfall_action(json.loads(self.rfile.read(length) or b"{}"))
+            except Exception:
+                action = None
+            if action is None:
+                return self._reply(400)
+            on_action(action)
+            self._reply(204)
+
+        def log_message(self, *args):
+            pass  # keep the browser's polling out of host_app.log
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
+    except OSError as exc:
+        log.warning("Follow Scryfall: couldn't listen on 127.0.0.1:%s for the browser extension (%s)", port, exc)
+        return None
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True, name="scryfall_listener").start()
+    log.info("Follow Scryfall: listening for the browser extension on 127.0.0.1:%d", server.server_address[1])
+    return server
 
 
 def foreground_window_title():
@@ -1712,12 +1776,16 @@ def main():
         log.warning("pystray not installed - no tray icon (pip install -r requirements-host.txt)")
 
     stopping = {"done": False}
+    locals_holder = {}
 
     def shutdown():
         if stopping["done"]:
             return
         stopping["done"] = True
         log.info("Shutting down")
+        server = locals_holder.get("scryfall_server")
+        if server is not None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
         rgb_worker.close()
         if tray["icon"] is not None:
             try:
@@ -1778,9 +1846,16 @@ def main():
             except OSError:
                 log.exception("Could not save scryfall_follow")
             if not on:
+                state["scryfall_current"] = None
                 release_scryfall_hold()
         elif name == "scryfall":
             card = action[1]
+            if not state["cfg"].get("scryfall_follow", False):
+                return
+            key = (card["set"], card["number"])
+            if key == state.get("scryfall_current"):
+                return  # both the extension and the title watcher can report the same page
+            state["scryfall_current"] = key
             rotator.library.refresh(wallpaper_dir(state["cfg"]))
             path = (rotator.library.find_by_setnum(card["set"], card["number"])
                     or rotator.library.find_card(card["name"].split(" // ")[0]))
@@ -1796,6 +1871,7 @@ def main():
             scryfall_held.update(w for w in rotator.order if rotator.order.index(w) in placed)
             log.info("Scryfall: showing %s", ", ".join(f"monitor {i + 1}: {n}" for i, n in sorted(placed.items())))
         elif name == "scryfall_left":
+            state["scryfall_current"] = None
             release_scryfall_hold()
         elif name == "picker":
             if picker["window"] is not None and picker["window"].alive():
@@ -1949,6 +2025,7 @@ def main():
                 log.info("Follow Scryfall: a Scryfall window title didn't match the card-page format: %r", result[1])
 
     threading.Thread(target=watch_scryfall, daemon=True, name="watch_scryfall").start()
+    locals_holder["scryfall_server"] = start_scryfall_listener(cfg.get("scryfall_port", 8766), UI_ACTIONS.put)
 
     try:
         root.mainloop()

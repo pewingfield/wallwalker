@@ -17,8 +17,12 @@ it; see the project README). No browser or webview involved:
     center-crop-and-bucket approach index.html's JS used, ported over)
     and feeds them straight to rgb_sync.RgbSync() as a plain function
     call - no JS bridge needed since there's no JS anymore.
-  - On Windows, pins the window behind the desktop icons via the same
-    Progman/WorkerW trick used before, just applied to a Tkinter window.
+  - On Windows, opens one borderless window PER PHYSICAL MONITOR (each
+    cycling its own card independently, like Wallpaper Engine did) and
+    pins every one of them behind the desktop icons via the Progman/
+    WorkerW trick. Only the primary monitor's colors feed rgb_sync -
+    that's the "one card per screen, one screen drives the LEDs" split
+    Phil asked for.
 
 index.html + serve_wallpapers.py are kept only for the legacy Wallpaper
 Engine path (see README) - this script doesn't use either, and OpenRGB/
@@ -29,10 +33,25 @@ GUI parts (tkinter/ImageTk) are imported lazily, inside the functions
 that need them, specifically so the pure logic below (reading config,
 picking the next image, sampling colors, the saturation math) stays
 importable and unit-testable on a machine/sandbox with no display.
+
+Multi-monitor note: the first real-hardware test of this file (on a
+two-monitor Windows box) found that Tkinter's winfo_screenwidth/height
+only report the PRIMARY monitor's resolution on Windows, not the full
+virtual desktop - so the old single-window version was sized to cover
+only the primary screen, and when the Progman/WorkerW pin failed (also
+seen on that first run - some Windows builds don't spawn WorkerW on the
+first spawn message), that single window sat as a plain, always-on-top,
+undecorated window directly on top of everything on that monitor,
+including the taskbar. Both are fixed below: monitor geometry now comes
+straight from Win32's EnumDisplayMonitors (not Tkinter), and the WorkerW
+finder retries several times and sends the spawn message twice.
 """
+import atexit
+import ctypes
 import json
 import logging
 import random
+import signal
 import sys
 import threading
 import time
@@ -62,10 +81,17 @@ DEFAULTS = {
 def read_config():
     cfg = dict(DEFAULTS)
     if CONFIG_PATH.exists():
+        text = CONFIG_PATH.read_text()
         try:
-            cfg.update(json.loads(CONFIG_PATH.read_text()))
-        except Exception as exc:
-            log.warning("Could not parse %s: %s", CONFIG_PATH.name, exc)
+            cfg.update(json.loads(text))
+        except json.JSONDecodeError as exc:
+            lines = text.splitlines()
+            bad_line = lines[exc.lineno - 1] if 0 < exc.lineno <= len(lines) else ""
+            log.warning("Could not parse %s: %s | offending line %d: %r "
+                        "(common cause: a Windows path with single backslashes - "
+                        'use "C:\\\\Users\\\\..." or "C:/Users/..." instead) - '
+                        "using defaults/last-good settings instead",
+                        CONFIG_PATH.name, exc, exc.lineno, bad_line)
     return cfg
 
 
@@ -125,19 +151,81 @@ def saturate(rgb, boost):
     return tuple(max(0, min(255, round(avg + (v - avg) * boost))) for v in rgb)
 
 
-def pin_to_desktop(window_title):
-    """Windows-only: the Progman/WorkerW trick, unchanged from the
-    pywebview version of this file - see that commit's message for the
-    full explanation. Just applied here to a Tkinter window's hwnd."""
-    if sys.platform != "win32":
-        log.info("Not on Windows - skipping desktop pinning; running as a normal window.")
-        return
+# ---------------------------------------------------------------------------
+# Win32 monitor enumeration + desktop pinning
+# ---------------------------------------------------------------------------
 
-    import ctypes
+def list_monitors():
+    """Every physical monitor's position/size in virtual-screen pixel
+    coordinates, straight from Win32 (EnumDisplayMonitors) rather than
+    Tkinter - winfo_screenwidth/height only reports the primary monitor
+    on Windows, which is what sized the old single-window version wrong.
+    Returns a list of dicts: {left, top, width, height, primary}."""
+    if sys.platform != "win32":
+        return [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
+
+    import ctypes.wintypes as wintypes
+
+    user32 = ctypes.windll.user32
+    MONITORINFOF_PRIMARY = 0x1
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_ulong),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", ctypes.c_ulong),
+        ]
+
+    monitors = []
+
+    MonitorEnumProc = ctypes.WINFUNCTYPE(
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM
+    )
+
+    def callback(hmonitor, hdc, rect, data):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            r = info.rcMonitor
+            monitors.append({
+                "left": r.left,
+                "top": r.top,
+                "width": r.right - r.left,
+                "height": r.bottom - r.top,
+                "primary": bool(info.dwFlags & MONITORINFOF_PRIMARY),
+            })
+        return 1
+
+    user32.EnumDisplayMonitors(0, 0, MonitorEnumProc(callback), 0)
+
+    if not monitors:
+        # Fallback: at least cover the primary monitor rather than crash.
+        monitors = [{
+            "left": 0, "top": 0,
+            "width": user32.GetSystemMetrics(0), "height": user32.GetSystemMetrics(1),
+            "primary": True,
+        }]
+    if not any(m["primary"] for m in monitors):
+        monitors[0]["primary"] = True  # belt-and-suspenders: always exactly one primary
+    return monitors
+
+
+def find_shared_workerw(attempts=8, delay_seconds=0.25):
+    """The one WorkerW window that spans the whole virtual desktop and
+    sits directly behind the desktop icons - every monitor's wallpaper
+    window gets reparented into this SAME window, just positioned over
+    its own monitor's slice of it. Some Windows builds don't spawn a
+    WorkerW on the first 0x052C message (this is what failed on the
+    first real-hardware test of this script), so this sends it twice
+    and retries the enumeration a few times before giving up."""
+    if sys.platform != "win32":
+        return None
 
     user32 = ctypes.windll.user32
     progman = user32.FindWindowW("Progman", None)
-    user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0x0, 1000, None)
+    for _ in range(2):
+        user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0x0, 1000, None)
 
     worker = [None]
 
@@ -148,38 +236,84 @@ def pin_to_desktop(window_title):
             worker[0] = user32.FindWindowExW(None, hwnd, "WorkerW", None)
         return True
 
-    user32.EnumWindows(enum_windows_callback, 0)
+    for attempt in range(attempts):
+        worker[0] = None
+        user32.EnumWindows(enum_windows_callback, 0)
+        if worker[0]:
+            return worker[0]
+        time.sleep(delay_seconds)
+    return None
 
-    if not worker[0]:
-        log.warning("Could not find a WorkerW window - leaving as a normal window.")
-        return
 
+def pin_window_to_worker(window_title, worker_hwnd, monitor):
+    """Reparents the window named window_title into worker_hwnd and
+    repositions it over its own monitor. Positions have to be converted
+    from virtual-screen coordinates to worker_hwnd's own coordinate
+    space (its origin is the virtual desktop's top-left corner, which
+    is negative when a monitor sits left of or above the primary)."""
+    user32 = ctypes.windll.user32
     hwnd = user32.FindWindowW(None, window_title)
     if not hwnd:
-        log.warning("Could not find our own window handle - leaving as a normal window.")
+        log.warning("Could not find window handle for %r - leaving as a normal window.", window_title)
+        return False
+
+    user32.SetParent(hwnd, worker_hwnd)
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
+    vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    user32.MoveWindow(hwnd, monitor["left"] - vx, monitor["top"] - vy, monitor["width"], monitor["height"], True)
+    return True
+
+
+def pin_all_to_desktop(window_titles_and_monitors):
+    """window_titles_and_monitors: list of (title, monitor_dict) pairs,
+    one per MonitorWindow. Finds the shared WorkerW once, then pins
+    every window into it."""
+    if sys.platform != "win32":
+        log.info("Not on Windows - skipping desktop pinning; windows stay as normal windows.")
         return
 
-    user32.SetParent(hwnd, worker[0])
+    worker = find_shared_workerw()
+    if not worker:
+        log.warning("Could not find a WorkerW window after several attempts - leaving all windows as "
+                    "normal (topmost, undecorated) windows. This is the state that covered the taskbar "
+                    "last time; if you see that again, try closing and relaunching once Explorer has "
+                    "fully finished starting, or reboot - WorkerW is created by explorer.exe at logon "
+                    "and can occasionally be slow to show up.")
+        return
+
+    for title, monitor in window_titles_and_monitors:
+        pin_window_to_worker(title, worker, monitor)
 
 
-class Slideshow:
-    """Owns the Tkinter window's single image Label and the crossfade
-    animation. GUI-only - the logic it calls out to (list_images,
-    pick_next, dominant_colors, saturate) is all plain-Python above and
-    testable without a display."""
+class MonitorWindow:
+    """One per physical monitor: its own borderless Tkinter window, its
+    own image rotation/crossfade and its own 'recent' history, so each
+    screen shows a different card - this is the behavior Wallpaper
+    Engine had for free (one browser instance per monitor) that the
+    single-window first draft of this file didn't reproduce. Only the
+    monitor flagged primary (see list_monitors) feeds rgb_sync."""
 
-    def __init__(self, root, cfg, rgb):
+    def __init__(self, tk_root, index, monitor, cfg, rgb):
         import tkinter as tk
 
-        self.root = root
+        self.index = index
+        self.monitor = monitor
         self.cfg = cfg
         self.rgb = rgb
+        self.is_primary = monitor["primary"]
+        self.screen_size = (monitor["width"], monitor["height"])
         self.recent = []
         self.current_img = None
-        self.screen_size = (root.winfo_screenwidth(), root.winfo_screenheight())
-        self.label = tk.Label(root, bd=0, highlightthickness=0, bg="black")
+        self.title = f"{WINDOW_TITLE} {index}"
+
+        self.win = tk.Toplevel(tk_root)
+        self.win.title(self.title)
+        self.win.overrideredirect(True)
+        self.win.geometry(f"{monitor['width']}x{monitor['height']}+{monitor['left']}+{monitor['top']}")
+        self.win.configure(bg="black")
+        self.label = tk.Label(self.win, bd=0, highlightthickness=0, bg="black")
         self.label.pack(fill="both", expand=True)
-        self.rgb.set_enabled(cfg.get("rgb_override_enabled", False))
 
     def _load(self, path):
         from PIL import Image
@@ -211,7 +345,7 @@ class Slideshow:
                 return
             frame = Image.blend(self.current_img, next_img, i / steps)
             self._show(frame)
-            self.root.after(delay, step, i + 1)
+            self.win.after(delay, step, i + 1)
 
         step()
 
@@ -222,17 +356,18 @@ class Slideshow:
             try:
                 img = self._load(path)
                 self._crossfade_to(img)
-                colors = dominant_colors(img)
-                if colors:
-                    boosted = saturate(colors[0], self.cfg.get("led_saturationboost", 1.4))
-                    self.rgb.push(boosted)
+                if self.is_primary:
+                    colors = dominant_colors(img)
+                    if colors:
+                        boosted = saturate(colors[0], self.cfg.get("led_saturationboost", 1.4))
+                        self.rgb.push(boosted)
             except Exception:
                 log.exception("Could not load/show %s", path)
         else:
             log.warning("No wallpaper images found in %s - has mtg_wallpapers.py been run yet?",
                         wallpaper_dir(self.cfg))
         interval_ms = max(1, int(self.cfg.get("interval_seconds", 60))) * 1000
-        self.root.after(interval_ms, self.tick)
+        self.win.after(interval_ms, self.tick)
 
 
 def watch_config(apply_cfg, poll_seconds=5):
@@ -257,26 +392,62 @@ def main():
 
     cfg = read_config()
     rgb = rgb_sync.RgbSync()
+    monitors = list_monitors()
+    log.info("Detected %d monitor(s): %s", len(monitors), monitors)
 
+    # The real Tk root never shows anything itself - it just owns the
+    # event loop that every MonitorWindow (a Toplevel) schedules its
+    # after() callbacks through.
     root = tk.Tk()
-    root.title(WINDOW_TITLE)
-    root.overrideredirect(True)
-    root.geometry(f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0")
-    root.configure(bg="black")
+    root.withdraw()
 
-    slideshow = Slideshow(root, cfg, rgb)
+    windows = [MonitorWindow(root, i, m, cfg, rgb) for i, m in enumerate(monitors)]
+
+    def shutdown():
+        rgb.set_enabled(False)
+        for w in windows:
+            try:
+                w.win.destroy()
+            except Exception:
+                pass
+        try:
+            root.quit()
+        except Exception:
+            pass
+
+    # Always release the RGB devices on the way out, however the process
+    # ends - belt-and-suspenders alongside the signal handler below.
+    atexit.register(lambda: rgb.set_enabled(False))
+
+    def handle_signal(signum, frame):
+        log.info("Received signal %s - shutting down", signum)
+        shutdown()
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+
+    # Tkinter's mainloop() blocks in a C call and only lets Python's
+    # signal handler run when some Python bytecode actually executes -
+    # with a 60s interval between ticks, Ctrl-C could sit ignored for
+    # up to a minute and need several presses. This cheap, frequent
+    # no-op callback is what lets a single Ctrl-C take effect promptly.
+    def heartbeat():
+        root.after(150, heartbeat)
+
+    heartbeat()
 
     def apply_cfg(new_cfg):
-        slideshow.cfg = new_cfg
+        for w in windows:
+            w.cfg = new_cfg
         rgb.set_enabled(new_cfg.get("rgb_override_enabled", False))
 
-    def on_close():
-        rgb.set_enabled(False)
-        root.destroy()
+    rgb.set_enabled(cfg.get("rgb_override_enabled", False))
 
-    root.protocol("WM_DELETE_WINDOW", on_close)
-    root.after(200, lambda: pin_to_desktop(WINDOW_TITLE))
-    root.after(500, slideshow.tick)
+    titles_and_monitors = [(w.title, w.monitor) for w in windows]
+    root.after(300, lambda: pin_all_to_desktop(titles_and_monitors))
+    for w in windows:
+        w.win.after(500, w.tick)
+
     threading.Thread(target=watch_config, args=(apply_cfg,), daemon=True, name="watch_config").start()
 
     try:

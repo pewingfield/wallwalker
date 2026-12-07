@@ -59,7 +59,13 @@ into a `scripts/` folder.
      its SDK server enabled (Settings -> SDK Server) for Corsair/Lian Li
      devices, and Razer Synapse 3 running with Chroma Connect enabled for
      Razer devices - then set `"rgb_override_enabled": true` in
-     `host_config.json`.
+     `host_config.json`. A Windows path in `wallpaper_dir` needs its
+     backslashes doubled (`"C:\\Users\\you\\wallpapers"`) or swapped for
+     forward slashes (`"C:/Users/you/wallpapers"`) since this is a plain
+     JSON file - a single-backslash path is invalid JSON and gets logged
+     as a parse warning, silently falling back to defaults instead.
+     One window opens per monitor, each cycling its own card; only the
+     monitor Windows has set as primary drives the RGB sync.
    - **Wallpaper Engine (legacy):** serve the output folder over loopback
      HTTP (`serve_wallpapers.bat`, registered via
      `register-serve-task.ps1`), then add `index.html` as a WE wallpaper.
@@ -81,6 +87,16 @@ Rough state - mid-refactor, three phases:
    nor Synapse installed, so the actual device calls are unverified.
    The Wallpaper Engine path is unchanged and still only has WE's own
    (partial) LED plugin - this integration doesn't reach that path.
+
+First real-hardware run (two monitors) surfaced two more bugs, now fixed:
+`host_app.py` opens one window per physical monitor (geometry read from
+Win32's monitor list, not Tkinter, which only reports the primary
+monitor's size on Windows) and only the primary monitor's colors drive
+`rgb_sync`; the Progman/WorkerW desktop-pinning retries and sends its
+spawn message twice, since the first attempt silently failed on that
+machine and left the window on top of everything, including the
+taskbar. Also still unverified on real multi-monitor hardware - that
+run hadn't been retried with this fix yet.
 
 ## Credits
 

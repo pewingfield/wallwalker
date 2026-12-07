@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "MTG Wallpapers - Follow Scryfall",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Tells the MTG Wallpapers desktop host which Scryfall card your active tab is showing, so your wallpaper and RGB lighting can follow it.",
-  "background": { "service_worker": "background.js" },
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://scryfall.com/*",
-    "http://127.0.0.1:8766/*"
+    "http://127.0.0.1:8766/*",
+    "http://127.0.0.1:18766/*",
+    "http://127.0.0.1:28766/*",
+    "http://127.0.0.1:38766/*"
   ],
-  "icons": { "128": "icon128.png" }
+  "icons": {
+    "128": "icon128.png"
+  }
 }

@@ -79,7 +79,11 @@ DEFAULTS = {
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
     "scryfall_follow": False,    # show the card you're viewing on Scryfall (tray: Follow Scryfall)
     "scryfall_target": "primary",  # primary | all
-    "scryfall_port": 8766,       # loopback port the Follow Scryfall browser extension reports to
+    # Loopback ports tried in order for the Follow Scryfall extension's
+    # listener (browser-extension/background.js tries the same list).
+    # Several, because Windows reserves port ranges for Hyper-V/WSL/Docker
+    # that differ per machine (8766 alone failed with WinError 10013).
+    "scryfall_ports": [8766, 18766, 28766, 38766],
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
@@ -725,13 +729,14 @@ def scryfall_action(payload):
     return ("scryfall", {"name": name, "set": str(card["set"]).upper()[:12], "number": str(card["number"])[:12]})
 
 
-def start_scryfall_listener(port, on_action):
+def start_scryfall_listener(ports, on_action):
     """Loopback-only HTTP endpoint for the Follow Scryfall browser extension
     (browser-extension/). Only POST /scryfall with the X-MTG-Wallpapers
     header is accepted: a web page can't send a custom header cross-origin
     without a CORS preflight, and preflights are refused, so only the
     extension (which has host permission for this address) can drive it.
-    Returns the server, or None if the port is taken."""
+    ports: one port or a list, tried in order (see DEFAULTS["scryfall_ports"]).
+    Returns the server, or None if none could be bound."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Handler(BaseHTTPRequestHandler):
@@ -744,7 +749,9 @@ def start_scryfall_listener(port, on_action):
             self._reply(403)
 
         def do_GET(self):
-            self._reply(404)
+            # The extension's "is the host on this port?" probe.
+            ok = self.path == "/ping" and self.headers.get("X-MTG-Wallpapers") == "1"
+            self._reply(204 if ok else 404)
 
         def do_POST(self):
             if self.path != "/scryfall" or self.headers.get("X-MTG-Wallpapers") != "1":
@@ -762,11 +769,19 @@ def start_scryfall_listener(port, on_action):
         def log_message(self, *args):
             pass  # keep the browser's polling out of host_app.log
 
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
-    except OSError as exc:
-        log.warning("Follow Scryfall: couldn't listen on 127.0.0.1:%s for the browser extension (%s)", port, exc)
+    server, errors = None, []
+    for port in ([ports] if isinstance(ports, int) else list(ports)):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
+            break
+        except OSError as exc:
+            errors.append(f"{port}: {exc}")
+    if server is None:
+        log.warning("Follow Scryfall: couldn't listen on any of %s for the browser extension (%s)",
+                    ports, "; ".join(errors))
         return None
+    if errors:
+        log.info("Follow Scryfall: skipped unavailable port(s): %s", "; ".join(errors))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True, name="scryfall_listener").start()
     log.info("Follow Scryfall: listening for the browser extension on 127.0.0.1:%d", server.server_address[1])
@@ -2025,7 +2040,8 @@ def main():
                 log.info("Follow Scryfall: a Scryfall window title didn't match the card-page format: %r", result[1])
 
     threading.Thread(target=watch_scryfall, daemon=True, name="watch_scryfall").start()
-    locals_holder["scryfall_server"] = start_scryfall_listener(cfg.get("scryfall_port", 8766), UI_ACTIONS.put)
+    locals_holder["scryfall_server"] = start_scryfall_listener(
+        cfg.get("scryfall_ports") or DEFAULTS["scryfall_ports"], UI_ACTIONS.put)
 
     try:
         root.mainloop()

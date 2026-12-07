@@ -1,6 +1,7 @@
 """Pure-logic tests for host_app.py - everything that doesn't need a
 display, Win32, or real RGB hardware. Run with: python -m pytest"""
 import json
+import re
 import threading
 import time
 import types
@@ -843,3 +844,36 @@ def test_scryfall_listener_accepts_only_the_extension():
         assert got == [("scryfall", {"name": "delver of secrets", "set": "ISD", "number": "51"})]
     finally:
         server.shutdown()
+
+
+
+def test_scryfall_listener_falls_back_past_blocked_ports_and_answers_ping():
+    import socket
+    import urllib.request
+
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen()
+    taken = blocker.getsockname()[1]
+    try:
+        server = host_app.start_scryfall_listener([taken, 0], lambda a: None)  # first port is busy
+        assert server is not None and server.server_address[1] != taken
+        req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/ping",
+                                     headers={"X-MTG-Wallpapers": "1"})
+        assert urllib.request.urlopen(req, timeout=3).status == 204
+        server.shutdown()
+        assert host_app.start_scryfall_listener([taken], lambda a: None) is None
+    finally:
+        blocker.close()
+
+
+def test_extension_and_host_agree_on_ports():
+    js = (Path(host_app.__file__).parent / "browser-extension" / "background.js").read_text()
+    ports = json.loads(re.search(r"const PORTS = (\[[^\]]*\]);", js).group(1))
+    assert ports == host_app.DEFAULTS["scryfall_ports"]
+
+
+def test_extension_has_permission_for_every_port():
+    manifest = json.loads((Path(host_app.__file__).parent / "browser-extension" / "manifest.json").read_text())
+    for port in host_app.DEFAULTS["scryfall_ports"]:
+        assert f"http://127.0.0.1:{port}/*" in manifest["host_permissions"]

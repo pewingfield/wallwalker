@@ -17,7 +17,7 @@
   "pin_strategy": "auto",
   "scryfall_follow": false,
   "scryfall_target": "primary",
-  "scryfall_port": 8766,
+  "scryfall_ports": [8766, 18766, 28766, 38766],
 
   "server_url": "http://127.0.0.1:8765/",
   "show_debug_swatches": false,

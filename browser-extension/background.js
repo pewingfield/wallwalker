@@ -7,7 +7,12 @@
 // says so. Nothing else is sent, and the extension can only see the URLs
 // of scryfall.com tabs (its host_permissions) - not any other site.
 
-const HOST = "http://127.0.0.1:8766/scryfall";
+// Tried in order; must match host_app.py's DEFAULTS["scryfall_ports"].
+// Several, because Windows reserves port ranges (Hyper-V/WSL/Docker) that
+// differ per machine, so the host may not get the first one.
+const PORTS = [8766, 18766, 28766, 38766];
+const HEADERS = { "Content-Type": "application/json", "X-MTG-Wallpapers": "1" };
+let port = null; // the one that answered last
 const CARD_URL = /^https:\/\/scryfall\.com\/card\/([^/?#]+)\/([^/?#]+)(?:\/([^/?#]+))?/;
 
 let lastSent = null; // "SET/NUMBER", "left", or null
@@ -22,22 +27,37 @@ function cardFromUrl(url) {
   };
 }
 
+async function findHost() {
+  for (const p of port ? [port, ...PORTS.filter((x) => x !== port)] : PORTS) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${p}/ping`, { headers: HEADERS });
+      if (res.status === 204) return (port = p);
+    } catch (e) {
+      // nothing listening there
+    }
+  }
+  return (port = null);
+}
+
 async function send(payload, key) {
   if (key === lastSent) return;
-  try {
-    // The custom header makes this a "non-simple" request: ordinary web
-    // pages can't send it to the host without a CORS preflight, which the
-    // host never answers - so only this extension can drive it.
-    const res = await fetch(HOST, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-MTG-Wallpapers": "1" },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) lastSent = key;
-  } catch (e) {
-    // Host not running, or Follow Scryfall off: try again on the next change.
-    lastSent = null;
+  // The custom header makes this a "non-simple" request: ordinary web
+  // pages can't send it to the host without a CORS preflight, which the
+  // host never answers - so only this extension can drive it.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const p = port || (await findHost());
+    if (!p) break;
+    try {
+      const res = await fetch(`http://127.0.0.1:${p}/scryfall`, {
+        method: "POST", headers: HEADERS, body: JSON.stringify(payload),
+      });
+      if (res.ok) { lastSent = key; return; }
+    } catch (e) {
+      // fall through and re-discover (the host may have restarted on another port)
+    }
+    port = null;
   }
+  lastSent = null; // host not running: try again on the next change
 }
 
 async function check() {

@@ -97,7 +97,8 @@ It needs to know which Scryfall card you're on, two ways:
   `edge://extensions` (or `chrome://extensions`), turn on *Developer mode*,
   click *Load unpacked* and pick this project's `browser-extension` folder.
   It reports only your active tab's Scryfall card (set + number) to the host
-  on `127.0.0.1:8766`, and can't see any other site's URLs. Works with Edge
+  on `127.0.0.1` (first free port of 8766/18766/28766/38766), and can't see
+  any other site's URLs. Works with Edge
   workspaces and whichever window has focus.
 - **Window titles (fallback, no install):** the host reads the active
   window's title once a second; Scryfall card titles include the set code

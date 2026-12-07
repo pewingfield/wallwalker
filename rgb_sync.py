@@ -308,6 +308,7 @@ class RazerChromaBackend:
         self._heartbeat_timer = None
         self._heartbeat_stop = threading.Event()
         self._ready_at = 0.0
+        self._logged_results = False
         self.status = "off"
         # How to hand Razer lighting back to Synapse on release:
         #   "delete"           - close the session (the documented way)
@@ -335,6 +336,7 @@ class RazerChromaBackend:
             return False
         if self.session_uri:
             self._ready_at = time.monotonic() + self.SESSION_SETTLE_SECONDS
+            self._logged_results = False
             self._start_heartbeat()
             self.status = "connected"
             log.info("Razer Chroma: session opened at %s", self.session_uri)
@@ -375,11 +377,18 @@ class RazerChromaBackend:
         # PUT creates AND applies the effect. POST on these endpoints only
         # pre-creates one and returns its id without showing it, which is
         # why the earlier POST version could report success and change nothing.
+        results = {}
         for endpoint in self.ENDPOINTS:
             try:
-                self._request(f"{self.session_uri}/{endpoint}", effect, method="PUT")
+                results[endpoint] = self._request(f"{self.session_uri}/{endpoint}", effect, method="PUT")
             except Exception as exc:
-                log.debug("Razer push failed for %s: %s", endpoint, exc)
+                results[endpoint] = f"error: {exc}"
+        if not self._logged_results:
+            # Once per session: Synapse's per-device answer. {"result": 0} is
+            # success; anything else (e.g. device not connected / not
+            # supported) is the clue when one class of device ignores sync.
+            log.info("Razer Chroma: first push results: %s", results)
+            self._logged_results = True
 
     def stop(self):
         self._heartbeat_stop.set()

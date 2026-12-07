@@ -348,3 +348,28 @@ def test_razer_heartbeat_stops_for_good(monkeypatch):
     count = len(beats)
     time.sleep(0.05)
     assert count > 0 and len(beats) == count  # no beats after stop()
+
+
+
+def test_unconfigured_addressable_zones_get_sized():
+    resized = []
+
+    class Zone:
+        def __init__(self, name, leds):
+            self.name, self.leds = name, [None] * leds
+
+        def resize(self, size):
+            resized.append((self.name, size))
+
+    device = types.SimpleNamespace(
+        zones=[Zone("JRGB1", 1), Zone("JRAINBOW1", 0), Zone("JRAINBOW2", 0), Zone("Sized", 12), Zone("Tiny", 0)],
+        data=types.SimpleNamespace(zones=[
+            types.SimpleNamespace(leds_min=1, leds_max=1),     # fixed single LED: never touched
+            types.SimpleNamespace(leds_min=0, leds_max=200),
+            types.SimpleNamespace(leds_min=0, leds_max=240),
+            types.SimpleNamespace(leds_min=0, leds_max=240),   # already sized by the user: left alone
+            types.SimpleNamespace(leds_min=0, leds_max=20),    # capped at the zone's max
+        ]))
+    assert rgb_sync.size_unconfigured_zones(device, 60) == [("JRAINBOW1", 60), ("JRAINBOW2", 60), ("Tiny", 20)]
+    assert resized == [("JRAINBOW1", 60), ("JRAINBOW2", 60), ("Tiny", 20)]
+    assert rgb_sync.size_unconfigured_zones(device, 0) == []

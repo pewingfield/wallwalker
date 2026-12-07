@@ -45,6 +45,28 @@ def is_razer(device):
     return "razer" in vendor.lower() or device.name.lower().startswith("razer")
 
 
+def size_unconfigured_zones(device, default_size):
+    """Gives every resizable (addressable) zone that's still at 0 LEDs a
+    size, so it actually receives color. OpenRGB can't detect how many
+    LEDs hang off an addressable header (MSI JRAINBOW, ASUS ADD_GEN2...)
+    and a zone left at 0 gets no data - which is exactly how fans and an
+    AIO on those headers stay dark while the rest of the board works.
+    Oversizing is harmless for a single solid color (extra data goes
+    nowhere); zones the user already sized are left alone. Returns
+    [(zone name, size)] for what it changed."""
+    if not default_size:
+        return []
+    limits = getattr(getattr(device, "data", None), "zones", None) or []
+    changed = []
+    for zone, zdata in zip(getattr(device, "zones", []), limits):
+        lo, hi = getattr(zdata, "leds_min", 0), getattr(zdata, "leds_max", 0)
+        if hi > lo and len(zone.leds) == 0:
+            size = max(lo, min(int(default_size), hi))
+            zone.resize(size)
+            changed.append((zone.name, size))
+    return changed
+
+
 def choose_mode(device, overrides=None):
     """Which OpenRGB mode to drive a device in, given we only ever send one
     solid color. Returns a lower-case mode name, or None to skip.
@@ -96,6 +118,7 @@ class OpenRGBBackend:
         self.mode_overrides = {}   # {device name: mode}, see choose_mode
         # OpenRGB profile loaded on release, if it exists - see stop().
         self.off_profile = "MTG Wallpapers Off"
+        self.default_zone_size = 60  # see size_unconfigured_zones; 0 disables
         self._saved_colors = {}
 
     def _connect(self):
@@ -159,6 +182,12 @@ class OpenRGBBackend:
             if self.exclude and self.exclude(device):
                 skipped.append(device.name)
                 continue
+            try:
+                for zone_name, size in size_unconfigured_zones(device, self.default_zone_size):
+                    log.info("OpenRGB: %s zone %s had 0 LEDs - sized to %d so it gets color",
+                             device.name, zone_name, size)
+            except Exception as exc:
+                log.warning("OpenRGB: couldn't size zones on %s: %s", device.name, exc)
             target = choose_mode(device, self.mode_overrides)
             if target is None:
                 log.warning("OpenRGB: %s has no Direct or Static mode - leaving it alone", device.name)

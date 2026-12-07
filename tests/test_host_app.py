@@ -442,9 +442,11 @@ def test_sync_mode_advances_all_monitors_together(tmp_path):
 
 
 def test_no_card_on_two_monitors_at_once(tmp_path):
-    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(6)])
+    # Tiny library: everything ends up in the 20-card recent window fast,
+    # which is exactly when duplicates used to slip through.
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(3)])
     rot.start()
-    for _ in range(5):
+    for _ in range(200):
         sched.run()
         assert wins[0].shown[-1] != wins[1].shown[-1]
 

@@ -106,6 +106,13 @@ mode, *Profiles -> Save Profile*, then close it. Razer goes back to Synapse when
 the Chroma session closes; if your Synapse version leaves the last color
 showing, try `"razer_release": "none_then_delete"`.
 
+Addressable headers (MSI JRAINBOW and the like) have no way to report how
+many LEDs are attached, and a header OpenRGB has at 0 LEDs gets no color at
+all - fans and coolers on it stay dark. Sync gives any such zone 60 LEDs
+(`openrgb_default_zone_size`; extra is harmless for one solid color). Size
+them in OpenRGB (*Edit Device*) before saving your off profile too, or that
+profile will leave them dark.
+
 If a backend isn't reachable when you turn sync on, a tray notification
 says which and why. iCUE or L-Connect running alongside OpenRGB can fight
 it for the same hardware while sync is on; if lights flicker, close them.

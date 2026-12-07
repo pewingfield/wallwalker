@@ -77,6 +77,7 @@ DEFAULTS = {
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
+    "openrgb_default_zone_size": 60,  # LEDs given to addressable zones left at 0 (0 = don't touch)
     "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
 }
 
@@ -88,6 +89,7 @@ def configure_rgb(rgb, cfg):
     rgb.razer_via = cfg.get("razer_via", "auto")
     rgb.openrgb.mode_overrides = cfg.get("openrgb_modes") or {}
     rgb.openrgb.off_profile = cfg.get("openrgb_off_profile", "MTG Wallpapers Off")
+    rgb.openrgb.default_zone_size = cfg.get("openrgb_default_zone_size", 60)
     rgb.razer.release = cfg.get("razer_release", "delete")
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
@@ -277,6 +279,7 @@ class Rotator:
         self.recent = []                 # shared, so two monitors never show the same card
         self.cursor = [-1]               # sequential (shuffle off) position, shared
         self.queued = {}                 # window -> path assigned by a DFC pairing
+        self.on_screen = {}              # window -> path it's showing (or about to)
         self._timers = {}                # key -> timer id
         self.warned_empty = False
 
@@ -346,6 +349,7 @@ class Rotator:
         for w in windows:
             path = self.choose(w)
             if path:
+                self.on_screen[w] = path
                 w.show(path)
 
     def choose(self, window):
@@ -355,6 +359,11 @@ class Rotator:
         pairing = cfg.get("dfc_pairs", True) and len(self.order) > 1
         is_lead = window is self.order[0]
         pool = self.library.files if (is_lead or not pairing) else (self.library.singles or self.library.files)
+        # Never what another monitor is showing - the shared recent-history
+        # alone can't guarantee that once the whole library is "recent".
+        others = {p for w, p in self.on_screen.items() if w is not window}
+        if others:
+            pool = [p for p in pool if p not in others] or pool
         path = pick_next(pool, self.recent, cfg.get("shuffle", True), self.cursor)
         if path is None or not (pairing and is_lead):
             return path

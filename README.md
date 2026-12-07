@@ -23,6 +23,7 @@ through OpenRGB and Razer Chroma.
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
 | `host.bat` | Launches `host_app.py` headless via `pythonw` |
 | `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
+| `updater.py` | Update checks and installs (git or release zip) - check-and-prompt only |
 | `stream.py` | Lightweight mode: fetches and renders cards from Scryfall into a rolling cache |
 | `browser-extension/` | Edge/Chrome extension for Follow Scryfall - see below |
 | `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
@@ -134,12 +135,17 @@ picks up within a second, e.g. `{"card": "Delver of Secrets", "monitor": 2,
 "hold": true}` (keys: `action` show/resume/skip, `card`, `set`, `file`,
 `face`, `monitor` all or 1..N, `when` now/next, `hold`).
 
-**Updating:** `git pull` in the project folder - that's it. The host
-notices its own code changed, waits for the pull to finish, test-loads the
-new version in a separate process and, if that works, restarts itself into
-it. If the new version won't load (say it needs a package you haven't
-installed - re-run `install.bat`), it keeps running the old one and a tray
-notification says why.
+**Updating:** the host checks GitHub every few hours and tells you when
+there's an update - it never installs one by itself. Right-click the tray
+icon: *What's new...* opens exactly what changed (the commits, or the
+release notes) so you can review it, and *Install update* applies it,
+installs any new packages, checks the new version loads, and restarts.
+Git installs update with `git pull` under the hood (and refuse if you've
+edited tracked files); release-zip installs download the new release's zip
+and copy it over, leaving your settings, logs and caches alone.
+`"update_checks": false` turns the checking off entirely. (Running
+`git pull` yourself works too - the host notices its code changed, checks
+it loads, and restarts.)
 
 RGB sync is off until you turn it on. It uses two backends:
 

@@ -1,6 +1,7 @@
 """Pure-logic tests for host_app.py - everything that doesn't need a
 display, Win32, or real RGB hardware. Run with: python -m pytest"""
 import json
+import sys
 import re
 import threading
 import time
@@ -224,7 +225,8 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
                                         "Follow Scryfall", "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
-                                        "Open config file", "Open log file", "Restart", "Quit"]
+                                        "Open config file", "Open log file", "Install update", "What's new...",
+                                        "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
     assert status.enabled is False
     assert rgb.checked(None) is False and pause.checked(None) is False
@@ -256,7 +258,8 @@ def test_tray_clicks_only_enqueue(fake_pystray):
             item(icon)
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("toggle_scryfall",), ("skip",),
                         ("setup_openrgb",),
-                        ("open_config",), ("open_log",), ("restart", "tray"), ("quit",)]
+                        ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
+                        ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
 
 
@@ -336,6 +339,7 @@ def test_rgb_worker_never_blocks_the_caller():
 
 # --- non-Windows fallbacks ----------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="checks the non-Windows fallbacks")
 def test_non_windows_stubs():
     assert host_app.list_monitors()[0]["primary"] is True
     assert host_app.acquire_single_instance() is True
@@ -977,3 +981,80 @@ def test_library_mode_auto_uses_library_only_when_it_has_images(tmp_path):
     assert host_app.wallpaper_dir(cfg) == lib
     assert host_app.library_mode({**cfg, "library_mode": "stream"}) == "stream"   # explicit wins
     assert host_app.library_mode({**cfg, "wallpaper_dir": str(tmp_path / "missing")}) == "stream"
+
+
+
+# --- updates: check and prompt, install only when asked --------------------
+
+def test_tray_update_items_appear_only_with_an_update(fake_pystray):
+    state = _state()
+    items = _items(host_app.build_tray_icon(state))
+    install = next(i for i in items if callable(i.text) and "Install update" in i.label)
+    review = next(i for i in items if i.text == "What's new...")
+    assert install.visible(None) is False and review.visible(None) is False
+    state["update"] = {"label": "3 new commits", "blocked": None}
+    assert install.visible(None) is True and install.label == "Install update (3 new commits)"
+    state["update"]["blocked"] = "local changes"
+    assert install.visible(None) is False and review.visible(None) is True   # can still review
+
+
+class _Upd:
+    def __init__(self, changed=(), fail=None):
+        self.changed, self.fail, self.applied = list(changed), fail, []
+
+    def apply(self, info):
+        if self.fail:
+            raise self.fail
+        self.applied.append(info)
+        return self.changed
+
+
+def _update_worker(upd):
+    posted, state = [], {}
+    w = host_app.UpdateWorker(lambda: dict(host_app.DEFAULTS), posted.append, state, updater=upd)
+    return w, posted, state
+
+
+def test_install_installs_packages_first_then_restarts(monkeypatch):
+    import updater
+    order = []
+    monkeypatch.setattr(updater, "install_packages", lambda repo: order.append("pip"))
+    monkeypatch.setattr(host_app, "validate_code", lambda: (order.append("validate"), (True, ""))[1])
+    w, posted, state = _update_worker(_Upd(changed=["host_app.py", "requirements-host.txt"]))
+    w._install({"label": "v1.1.0"})
+    assert order == ["pip", "validate"]                 # packages before the import check
+    assert posted[-1] == ("restart", "update v1.1.0 installed")
+    assert state["updating"] is True                    # code watcher stays paused until the restart
+
+
+def test_install_skips_pip_when_requirements_unchanged(monkeypatch):
+    import updater
+    monkeypatch.setattr(updater, "install_packages", lambda repo: pytest.fail("pip not needed"))
+    monkeypatch.setattr(host_app, "validate_code", lambda: (True, ""))
+    w, posted, _ = _update_worker(_Upd(changed=["host_app.py"]))
+    w._install({"label": "x"})
+    assert posted[-1][0] == "restart"
+
+
+def test_failed_install_keeps_running_and_says_why(monkeypatch):
+    monkeypatch.setattr(host_app, "validate_code", lambda: (False, "ModuleNotFoundError: nope"))
+    w, posted, state = _update_worker(_Upd(changed=["host_app.py"]))
+    w._install({"label": "x"})
+    assert posted[-1][0] == "notify" and "doesn't load" in posted[-1][1]
+    assert state["updating"] is False and not any(p[0] == "restart" for p in posted)
+
+
+def test_check_posts_result_and_manual_up_to_date_message():
+    class Checker:
+        def __init__(self, result):
+            self.result = result
+
+        def check(self):
+            return self.result
+
+    w, posted, _ = _update_worker(Checker(None))
+    w._check(manual=True)
+    assert ("notify", "You're up to date.") in posted and posted[-1] == ("update_found", None)
+    w, posted, _ = _update_worker(Checker({"label": "v2", "detail": "d", "id": "v2"}))
+    w._check(manual=False)
+    assert posted == [("update_found", {"label": "v2", "detail": "d", "id": "v2"})]

@@ -1,0 +1,39 @@
+name: Release
+
+# Push a tag like v1.0.0 (matching the VERSION file) to publish a release
+# with an installable zip. Hosts installed from a release zip see it under
+# tray > Install update - they never install it on their own.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt -r requirements-host.txt pytest
+      - run: python -m pytest -q
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check VERSION matches the tag
+        run: |
+          test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME" || {
+            echo "VERSION file ($(cat VERSION)) doesn't match tag $GITHUB_REF_NAME"; exit 1; }
+      - name: Build zip
+        # .gitattributes export-ignore keeps tests/, tools/ and .github/ out.
+        run: git archive --format=zip --prefix=mtg-wallpapers/ -o "mtg-wallpapers-$GITHUB_REF_NAME.zip" "$GITHUB_REF_NAME"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "mtg-wallpapers-$GITHUB_REF_NAME.zip" --title "MTG Wallpapers $GITHUB_REF_NAME" --generate-notes

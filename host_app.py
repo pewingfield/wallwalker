@@ -53,6 +53,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 log = logging.getLogger("host_app")
 
 HERE = Path(__file__).resolve().parent
+UPDATE_CHECK_HOURS = 6
+try:
+    __version__ = (HERE / "VERSION").read_text(encoding="utf-8").strip()
+except OSError:
+    __version__ = "0.0.0"
 CONFIG_PATH = HERE / "host_config.json"
 LOG_PATH = HERE / "host_app.log"
 # install.ps1 creates this to ask a running host to shut down cleanly
@@ -85,6 +90,7 @@ DEFAULTS = {
     "rgb_override_enabled": False,
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
+    "update_checks": True,       # look for updates on GitHub every few hours and say so (never installs by itself)
     "scryfall_follow": False,    # show the card you're viewing on Scryfall (tray: Follow Scryfall)
     "scryfall_target": "primary",  # primary | all
     # Loopback ports tried in order for the Follow Scryfall extension's
@@ -1092,11 +1098,19 @@ def build_tray_icon(state):
         pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
         pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem(
+            lambda item: f"Install update ({state['update']['label']})" if state.get("update") else "Install update",
+            lambda icon, item: UI_ACTIONS.put(("update_install",)),
+            visible=lambda item: bool(state.get("update")) and not state["update"].get("blocked"),
+        ),
+        pystray.MenuItem("What's new...", lambda icon, item: UI_ACTIONS.put(("update_review",)),
+                         visible=lambda item: bool(state.get("update"))),
+        pystray.MenuItem("Check for updates", lambda icon, item: UI_ACTIONS.put(("update_check",))),
         pystray.MenuItem("Restart", lambda icon, item: UI_ACTIONS.put(("restart", "tray"))),
         pystray.MenuItem("Quit", lambda icon, item: (UI_ACTIONS.put(("quit",)), icon.stop())),
     )
     image = planeswalker_icon_image(64, light_background=taskbar_is_light())
-    return tray_icon_class()("mtg_wallpapers", image, WINDOW_TITLE, menu)
+    return tray_icon_class()("mtg_wallpapers", image, f"{WINDOW_TITLE} v{__version__}", menu)
 
 
 def open_file(path):
@@ -1287,6 +1301,99 @@ class StreamWorker:
             self.post(("fetch_failed", job, "Scryfall has no matching card"))
             return
         self.post(("show_fetched", job, paths))
+
+
+# ---------------------------------------------------------------------------
+# Updates: check and prompt, never install unasked
+# ---------------------------------------------------------------------------
+
+class UpdateWorker:
+    """Checks GitHub every UPDATE_CHECK_HOURS (if update_checks is on) and
+    posts ("update_found", info|None). install() applies an update the user
+    chose to install: it pauses the code watcher, applies (git pull or the
+    release zip), installs new packages if the requirements changed, checks
+    the new code imports, and only then asks for a restart - so a new
+    dependency can never break the restart. Any failure is reported and the
+    running version keeps going."""
+
+    def __init__(self, get_cfg, post, state, updater=None):
+        self.get_cfg = get_cfg
+        self.post = post
+        self.state = state
+        self._updater = updater
+        self.jobs = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="updates")
+
+    def updater(self):
+        if self._updater is None:
+            import updater
+
+            self._updater = updater.updater_for(HERE)
+        return self._updater
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self.jobs.put(("stop", None))
+
+    def check(self, manual=False):
+        self.jobs.put(("check", manual))
+
+    def install(self, info):
+        self.jobs.put(("install", info))
+
+    def _run(self):
+        next_check = time.monotonic() + 120  # not during startup
+        while True:
+            timeout = max(1.0, next_check - time.monotonic())
+            try:
+                kind, arg = self.jobs.get(timeout=timeout)
+            except queue.Empty:
+                kind, arg = "check", False
+            if kind == "stop":
+                return
+            if kind == "check":
+                if arg or self.get_cfg().get("update_checks", True):
+                    self._check(manual=arg)
+                next_check = time.monotonic() + UPDATE_CHECK_HOURS * 3600
+            elif kind == "install":
+                self._install(arg)
+
+    def _check(self, manual):
+        try:
+            info = self.updater().check()
+        except Exception as exc:
+            log.info("Update check failed: %s", exc)
+            if manual:
+                self.post(("notify", f"Couldn't check for updates: {exc}"))
+            return
+        if info:
+            log.info("Update available: %s (%s)", info["label"], info["detail"])
+        elif manual:
+            self.post(("notify", "You're up to date."))
+        self.post(("update_found", info))
+
+    def _install(self, info):
+        import updater
+
+        self.state["updating"] = True
+        try:
+            changed = self.updater().apply(info)
+            log.info("Update applied: %d file(s) changed", len(changed))
+            if updater.needs_packages(changed):
+                log.info("Requirements changed - installing packages")
+                updater.install_packages(HERE)
+            ok, detail = validate_code()
+            if not ok:
+                raise RuntimeError(f"the new version doesn't load: {detail}")
+        except Exception as exc:
+            log.exception("Update failed")
+            self.post(("notify", f"Update failed: {exc}. Still running the previous version."))
+            self.state["updating"] = False
+            return
+        self.post(("update_found", None))
+        self.post(("restart", f"update {info['label']} installed"))
 
 
 # ---------------------------------------------------------------------------
@@ -1888,6 +1995,7 @@ def main():
     setup_file_logging()
     enable_dpi_awareness()
 
+    log.info("MTG Wallpapers v%s (Python %s)", __version__, sys.version.split()[0])
     restarted = "--after-restart" in sys.argv
     if not acquire_single_instance(wait_seconds=30 if restarted else 0):
         log.info("Another MTG Wallpaper Host is already running - exiting.")
@@ -1949,6 +2057,8 @@ def main():
     stream_worker = StreamWorker(lambda: state["cfg"], monitors, lambda: list(rotator.on_screen.values()),
                                  UI_ACTIONS.put)
     stream_worker.start()
+    update_worker = UpdateWorker(lambda: state["cfg"], UI_ACTIONS.put, state)
+    update_worker.start()
     if library_mode(cfg) == "stream":
         log.info("Streaming mode: cache at %s (up to %s MB)", stream_cache_dir(cfg), cfg.get("stream_cache_mb", 300))
     else:
@@ -1981,6 +2091,7 @@ def main():
         stopping["done"] = True
         log.info("Shutting down")
         stream_worker.stop()
+        update_worker.stop()
         server = locals_holder.get("scryfall_server")
         if server is not None:
             threading.Thread(target=server.shutdown, daemon=True).start()
@@ -2105,6 +2216,27 @@ def main():
             open_file(LOG_PATH)
         elif name == "notify":
             notify(action[1])
+        elif name == "update_check":
+            update_worker.check(manual=True)
+        elif name == "update_found":
+            info = action[1]
+            state["update"] = info
+            if info and info["id"] != state.get("update_notified"):
+                state["update_notified"] = info["id"]
+                if info.get("blocked"):
+                    notify(f"Update available ({info['label']}), but {info['blocked']}.")
+                else:
+                    notify(f"Update available: {info['label']} - {info['detail'][:120]}. Right-click the icon to "
+                           "review (What's new...) or install it.")
+        elif name == "update_review":
+            if state.get("update"):
+                import webbrowser
+                webbrowser.open(state["update"]["review_url"])
+        elif name == "update_install":
+            if state.get("update") and not state["update"].get("blocked"):
+                log.info("Installing update %s (user request)", state["update"]["label"])
+                notify(f"Installing update {state['update']['label']}...")
+                update_worker.install(state["update"])
         elif name == "rgb_status":
             status, enabled = action[1], action[2]
             state["rgb_status"] = status
@@ -2207,6 +2339,14 @@ def main():
         watcher = CodeWatcher(code_mtimes, validate_code)
         while not stopping["done"]:
             time.sleep(2)
+            if state.get("updating"):
+                # The update installer restarts explicitly once packages are
+                # in; afterwards (e.g. a failed update) start from a fresh baseline.
+                watcher = None
+                continue
+            if watcher is None:
+                watcher = CodeWatcher(code_mtimes, validate_code)
+                continue
             result = watcher.poll()
             if result and result[0] == "restart":
                 UI_ACTIONS.put(("restart", "code updated: " + ", ".join(result[1])))

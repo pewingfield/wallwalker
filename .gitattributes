@@ -1,0 +1,6 @@
+# Left out of release zips (git archive) - development-only.
+tests/ export-ignore
+tools/ export-ignore
+.github/ export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore

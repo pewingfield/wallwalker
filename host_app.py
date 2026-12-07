@@ -685,9 +685,11 @@ class ScryfallFollower:
     parse is returned as ("unparsed", title) once, so a format change can
     be diagnosed from the log; nothing is ever returned for other titles."""
 
+    MAX_UNPARSED_REPORTS = 5
+
     def __init__(self):
         self.current = None      # (set, number) of the card last shown
-        self._unparsed = None
+        self._unparsed = set()
 
     def feed(self, title):
         card = parse_scryfall_title(title)
@@ -697,10 +699,11 @@ class ScryfallFollower:
                 return None
             self.current = key
             return ("show", card)
-        if title and "Scryfall" in title and title != self._unparsed and " #" in title:
-            self._unparsed = title
+        on_scryfall = bool(title) and "scryfall" in title.lower()
+        if on_scryfall and title not in self._unparsed and len(self._unparsed) < self.MAX_UNPARSED_REPORTS:
+            self._unparsed.add(title)
             return ("unparsed", title)
-        if self.current is not None and not (title and "Scryfall" in title):
+        if self.current is not None and not on_scryfall:
             self.current = None
             return ("left",)
         return None
@@ -1923,6 +1926,7 @@ def main():
         # while Follow Scryfall is on. Titles that aren't Scryfall card
         # pages are never logged or kept.
         follower = ScryfallFollower()
+        watch_scryfall.warned = False
         while not stopping["done"]:
             time.sleep(1)
             if not state["cfg"].get("scryfall_follow", False):
@@ -1931,7 +1935,9 @@ def main():
             try:
                 result = follower.feed(foreground_window_title())
             except Exception:
-                log.debug("Reading the foreground window title failed", exc_info=True)
+                if not watch_scryfall.warned:
+                    log.warning("Follow Scryfall: reading the active window's title failed", exc_info=True)
+                    watch_scryfall.warned = True
                 continue
             if not result:
                 continue
@@ -1940,7 +1946,7 @@ def main():
             elif result[0] == "left":
                 UI_ACTIONS.put(("scryfall_left",))
             else:
-                log.info("Scryfall title not recognised (tell the developer if this is a card page): %r", result[1])
+                log.info("Follow Scryfall: a Scryfall window title didn't match the card-page format: %r", result[1])
 
     threading.Thread(target=watch_scryfall, daemon=True, name="watch_scryfall").start()
 

@@ -783,7 +783,8 @@ def test_scryfall_follower_show_dedupe_and_leave():
     f = host_app.ScryfallFollower()
     assert f.feed(EDGE_TITLE)[0] == "show"
     assert f.feed(EDGE_TITLE) is None                                   # same card: not re-shown
-    assert f.feed("bolt \u00b7 Scryfall Magic The Gathering Search") is None  # still on Scryfall (search)
+    assert f.feed("bolt \u00b7 Scryfall Magic The Gathering Search")[0] == "unparsed"  # search page: reported, not "left"
+    assert f.feed("bolt \u00b7 Scryfall Magic The Gathering Search") is None
     assert f.feed("Discord") == ("left",)
     assert f.feed("Discord") is None
     assert f.feed(EDGE_TITLE)[0] == "show"                              # coming back shows it again
@@ -791,10 +792,13 @@ def test_scryfall_follower_show_dedupe_and_leave():
 
 def test_scryfall_follower_reports_unrecognised_scryfall_titles_once():
     f = host_app.ScryfallFollower()
-    odd = "Some Card #12 | Scryfall"
+    odd = "Some Card - scryfall.com"
     assert f.feed(odd) == ("unparsed", odd)
-    assert f.feed(odd) is None
+    assert f.feed(odd) is None                                          # once per title
     assert f.feed("Notepad") is None                                    # other titles never surface
+    for i in range(10):
+        f.feed(f"Card {i} | Scryfall")
+    assert len(f._unparsed) == f.MAX_UNPARSED_REPORTS                   # capped
 
 
 def test_find_by_setnum_returns_front_of_dfc(tmp_path):

@@ -1141,7 +1141,14 @@ class MonitorWindow:
         self.shown_img = img
 
     def _crossfade_to(self, next_img):
-        """Each fade gets a generation number; starting a new one (a skip
+        """Time-based fade: each frame works out how far along it should be
+        from the clock, so the fade always takes transition_seconds - a
+        machine that can't keep up with transition_fps shows fewer, larger
+        steps instead of stretching the fade out (two monitors fading at
+        once ran at ~20 fps on the first test machine, which turned a 1.5s
+        fade into 2.2s when every frame was rendered).
+
+        Each fade gets a generation number; starting a new one (a skip
         mid-fade) retires the old chain and blends from whatever frame is
         currently on screen, so two fades never fight over the label."""
         from PIL import Image
@@ -1150,23 +1157,29 @@ class MonitorWindow:
         gen = self._fade_gen
         start = self.shown_img
         self.current_img = next_img
-        if start is None:
+        duration = float(self.cfg.get("transition_seconds", 1.5))
+        if start is None or duration <= 0:
             self._show(next_img)
             return
-        steps = max(1, int(self.cfg.get("transition_fps", 30) * self.cfg.get("transition_seconds", 1.5)))
-        delay = max(1, int(self.cfg.get("transition_seconds", 1.5) * 1000 / steps))
+        frame_ms = 1000.0 / max(1, int(self.cfg.get("transition_fps", 30)))
         began = time.monotonic()
+        frames = [0]
 
-        def step(i=1):
+        def step():
             if gen != self._fade_gen:
                 return
-            self._show(next_img if i >= steps else Image.blend(start, next_img, i / steps))
-            if i < steps:
-                self.win.after(delay, step, i + 1)
-            else:
+            frame_start = time.monotonic()
+            progress = (frame_start - began) / duration
+            if progress >= 1:
+                self._show(next_img)
                 took = time.monotonic() - began
-                log.info("Monitor %d fade: %d frames in %.2fs (%.0f fps)", self.index, steps, took,
-                         steps / took if took else 0)
+                log.info("Monitor %d fade: %d frames in %.2fs (%.0f fps)", self.index, frames[0] + 1, took,
+                         (frames[0] + 1) / took if took else 0)
+                return
+            self._show(Image.blend(start, next_img, progress))
+            frames[0] += 1
+            spent_ms = (time.monotonic() - frame_start) * 1000
+            self.win.after(max(1, int(frame_ms - spent_ms)), step)
 
         step()
 

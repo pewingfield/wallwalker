@@ -592,3 +592,38 @@ def test_code_watcher_reports_broken_once_and_keeps_running():
 def test_validate_code_against_this_repo():
     ok, detail = host_app.validate_code()
     assert ok, detail
+
+
+def test_crossfade_finishes_on_time_on_a_slow_machine(monkeypatch):
+    """Simulates a machine where every frame costs 75ms (vs a 33ms budget at
+    30 fps): the fade must still end at ~transition_seconds, with fewer
+    frames, and blend progress must only move forward."""
+    now = {"t": 100.0}
+    monkeypatch.setattr(host_app.time, "monotonic", lambda: now["t"])
+    alphas = []
+    monkeypatch.setattr(Image, "blend", lambda a, b, alpha: alphas.append(alpha) or b)
+
+    queue = []
+    win = types.SimpleNamespace(after=lambda ms, fn: queue.append((ms, fn)))
+    mw = object.__new__(host_app.MonitorWindow)
+    shown = []
+
+    def fake_show(img):
+        now["t"] += 0.075            # rendering a frame is slow
+        shown.append(img)
+        mw.shown_img = img
+
+    mw.win, mw.index, mw._fade_gen = win, 0, 0
+    mw.cfg = {"transition_seconds": 1.5, "transition_fps": 30}
+    mw._show = fake_show
+    a, b = Image.new("RGB", (4, 4), (0, 0, 0)), Image.new("RGB", (4, 4), (255, 255, 255))
+    mw.shown_img, mw.current_img = a, a
+    began = now["t"]
+    mw._crossfade_to(b)
+    while queue:
+        ms, fn = queue.pop(0)
+        now["t"] += ms / 1000
+        fn()
+    assert shown[-1] is b
+    assert 1.5 <= now["t"] - began <= 1.5 + 0.2          # on schedule, not 45 x 75ms = 3.4s
+    assert len(alphas) < 30 and alphas == sorted(alphas)  # fewer frames, monotonic progress

@@ -72,6 +72,8 @@ DEFAULTS = {
     "rgb_override_enabled": False,
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
+    "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
+    "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
 }
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
@@ -297,7 +299,8 @@ def rgb_status_text(state):
         if not state["cfg"].get("rgb_override_enabled", False):
             return "RGB sync is off"
         st = state.get("rgb_status") or {}
-        return f"OpenRGB: {st.get('openrgb', '...')}  |  Razer: {st.get('razer', '...')}"
+        short = lambda v: v if len(v) <= 40 else v[:39] + "\u2026"  # full text is in the log
+        return f"OpenRGB: {short(st.get('openrgb', '...'))}  |  Razer: {short(st.get('razer', '...'))}"
     return text
 
 
@@ -421,7 +424,7 @@ class RgbWorker:
 
     def __init__(self, rgb, on_status=None):
         self.rgb = rgb
-        self.on_status = on_status  # called (on this worker thread) after every enable/disable
+        self.on_status = on_status  # on_status(status, enabled), on this worker thread, after every enable/disable
         self._queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, daemon=True, name="rgb_worker")
         self._thread.start()
@@ -459,7 +462,7 @@ class RgbWorker:
                 if kind == "enable":
                     self.rgb.set_enabled(value)
                     if self.on_status:
-                        self.on_status(self.rgb.status())
+                        self.on_status(self.rgb.status(), value)
                 else:
                     self.rgb.push(value)
             except Exception:
@@ -934,8 +937,9 @@ def main():
         log.info("No %s - using built-in defaults (install.ps1 creates one).", CONFIG_PATH.name)
 
     cfg = read_config()
-    rgb = rgb_sync.RgbSync(openrgb_launcher=launch_openrgb)
-    rgb_worker = RgbWorker(rgb, on_status=lambda st: UI_ACTIONS.put(("rgb_status", st)))
+    rgb = rgb_sync.RgbSync(openrgb_launcher=launch_openrgb, razer_via=cfg.get("razer_via", "auto"))
+    rgb.openrgb.mode_overrides = cfg.get("openrgb_modes") or {}
+    rgb_worker = RgbWorker(rgb, on_status=lambda st, enabled: UI_ACTIONS.put(("rgb_status", st, enabled)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
 
     monitors = list_monitors()
@@ -988,6 +992,9 @@ def main():
         state["cfg"] = new_cfg
         for w in windows:
             w.cfg = new_cfg
+        # Plain attribute writes; they take effect the next time sync is claimed.
+        rgb.razer_via = new_cfg.get("razer_via", "auto")
+        rgb.openrgb.mode_overrides = new_cfg.get("openrgb_modes") or {}
         rgb_worker.set_enabled(new_cfg.get("rgb_override_enabled", False))
 
     def handle(action):
@@ -1013,16 +1020,19 @@ def main():
         elif name == "open_log":
             open_file(LOG_PATH)
         elif name == "rgb_status":
-            state["rgb_status"] = action[1]
-            if state["cfg"].get("rgb_override_enabled", False):
+            status, enabled = action[1], action[2]
+            state["rgb_status"] = status
+            # Only after turning sync ON - the off half of an internal
+            # off/on re-claim used to fire a bogus "not set up" here.
+            if enabled:
                 problems = []
-                if action[1]["openrgb"] == rgb_sync.OpenRGBBackend.STATUS_NOT_SET_UP:
+                if status["openrgb"] == rgb_sync.OpenRGBBackend.STATUS_NOT_SET_UP:
                     problems.append("OpenRGB isn't set up, so fans/RAM/motherboard won't sync - "
                                     "right-click this icon > Set up OpenRGB.")
-                elif not action[1]["openrgb"][:1].isdigit():
-                    problems.append(f"OpenRGB: {action[1]['openrgb']}.")
-                if action[1]["razer"] != "connected":
-                    problems.append(f"Razer: {action[1]['razer']} (needs Synapse with Chroma Connect).")
+                elif not status["openrgb"][:1].isdigit():
+                    problems.append(f"OpenRGB: {status['openrgb']}.")
+                if status["razer"] != "connected" and not status["razer"].startswith("via OpenRGB"):
+                    problems.append(f"Razer: {status['razer']} (needs Synapse with Chroma Connect).")
                 if problems:
                     notify(" ".join(problems))
         elif name == "setup_openrgb":

@@ -308,11 +308,14 @@ def test_rgb_worker_reports_status_after_enable():
             return {"openrgb": "2 devices", "razer": "connected"}
 
     seen = []
-    worker = host_app.RgbWorker(WithStatus(), on_status=seen.append)
+    worker = host_app.RgbWorker(WithStatus(), on_status=lambda st, enabled: seen.append((st, enabled)))
     worker.set_enabled(True)
     worker.push((1, 1, 1))
+    worker.set_enabled(False)
     worker.close()
-    assert seen == [{"openrgb": "2 devices", "razer": "connected"}]
+    # The enabled flag is what lets the host notify only after turning sync ON.
+    assert seen == [({"openrgb": "2 devices", "razer": "connected"}, True),
+                    ({"openrgb": "2 devices", "razer": "connected"}, False)]
 
 
 def test_rgb_worker_never_blocks_the_caller():

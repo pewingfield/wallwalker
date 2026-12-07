@@ -61,8 +61,10 @@ def test_one_backend_failing_never_blocks_the_other(sync):
 # --- OpenRGB mode selection ---------------------------------------------
 
 class _Device:
-    def __init__(self, id_, name, modes, active=0):
+    def __init__(self, id_, name, modes, active=0, type_=None, vendor=""):
         self.id, self.name, self.active_mode = id_, name, active
+        self.type = type_
+        self.metadata = types.SimpleNamespace(vendor=vendor)
         self.modes = [types.SimpleNamespace(name=m) for m in modes]
         self.mode_calls, self.colors = [], []
 
@@ -183,3 +185,91 @@ def test_openrgb_launches_then_waits_for_server_and_device_scan(monkeypatch):
 def test_rgbsync_status():
     s = rgb_sync.RgbSync()
     assert s.status() == {"openrgb": "off", "razer": "off"}
+
+
+# --- mode choice and Razer ownership -----------------------------------
+
+MOTHERBOARD = object()
+
+
+@pytest.fixture
+def device_types(monkeypatch):
+    monkeypatch.setattr(rgb_sync, "DeviceType", types.SimpleNamespace(MOTHERBOARD=MOTHERBOARD))
+
+
+def test_choose_mode_motherboard_prefers_static_others_direct(device_types):
+    board = _Device(0, "MSI MAG X670E TOMAHAWK WIFI (MS-7E12)", ["Direct", "Static", "Rainbow"], type_=MOTHERBOARD)
+    ram = _Device(1, "Corsair Vengeance RGB DDR5", ["Direct", "Static"])
+    assert rgb_sync.choose_mode(board) == "static"
+    assert rgb_sync.choose_mode(ram) == "direct"
+    assert rgb_sync.choose_mode(_Device(2, "x", ["Rainbow"])) is None
+
+
+def test_choose_mode_override_wins_when_mode_exists(device_types):
+    board = _Device(0, "Board", ["Direct", "Static"], type_=MOTHERBOARD)
+    assert rgb_sync.choose_mode(board, {"Board": "Direct"}) == "direct"
+    assert rgb_sync.choose_mode(board, {"Board": "Nonexistent"}) == "static"
+
+
+def test_is_razer():
+    assert rgb_sync.is_razer(_Device(0, "Razer Firefly", []))
+    assert rgb_sync.is_razer(_Device(0, "Some Dock", [], vendor="Razer"))
+    assert not rgb_sync.is_razer(_Device(0, "Corsair Vengeance RGB DDR5", [], vendor="Corsair"))
+
+
+class _Razer(_Backend):
+    def __init__(self, grants):
+        super().__init__()
+        self.grants, self.status = grants, "off"
+
+    def start(self):
+        self._do("start")
+        self.status = "connected" if self.grants else "Synapse refused the session ({'result': 87})"
+        return self.grants
+
+
+def _sync_with(razer_grants, via):
+    s = rgb_sync.RgbSync(razer_via=via)
+    s.openrgb, s.razer = _Backend(), _Razer(razer_grants)
+    s.openrgb.exclude = "unset"
+    return s
+
+
+def test_auto_synapse_grants_so_openrgb_skips_razer():
+    s = _sync_with(True, "auto")
+    s.set_enabled(True)
+    assert s.openrgb.exclude is rgb_sync.is_razer
+    assert s.razer.status == "connected"
+
+
+def test_auto_synapse_refuses_so_openrgb_drives_razer():
+    s = _sync_with(False, "auto")
+    s.set_enabled(True)
+    assert s.openrgb.exclude is None
+    assert s.razer.status.startswith("via OpenRGB (Synapse: Synapse refused")
+
+
+def test_synapse_only_never_hands_razer_to_openrgb():
+    s = _sync_with(False, "synapse")
+    s.set_enabled(True)
+    assert s.openrgb.exclude is rgb_sync.is_razer
+    assert s.razer.status.startswith("Synapse refused")
+
+
+def test_openrgb_only_never_opens_a_chroma_session():
+    s = _sync_with(True, "openrgb")
+    s.set_enabled(True)
+    assert ("start",) not in s.razer.calls
+    assert s.openrgb.exclude is None and s.razer.status == "via OpenRGB"
+
+
+def test_openrgb_excluded_devices_are_never_touched(monkeypatch):
+    razer = _Device(0, "Razer Huntsman V3 Pro", ["Direct"], vendor="Razer")
+    ram = _Device(1, "Corsair Vengeance RGB DDR5", ["Direct"])
+    backend = _openrgb_with(monkeypatch, [razer, ram])
+    backend.exclude = rgb_sync.is_razer
+    backend.start()
+    backend.push((5, 5, 5))
+    backend.stop()
+    assert razer.mode_calls == [] and razer.colors == []
+    assert ram.colors == [(5, 5, 5)]

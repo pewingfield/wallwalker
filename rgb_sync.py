@@ -32,10 +32,38 @@ log = logging.getLogger("rgb_sync")
 
 try:
     from openrgb import OpenRGBClient
-    from openrgb.utils import RGBColor
+    from openrgb.utils import DeviceType, RGBColor
     _HAS_OPENRGB = True
 except ImportError:
     _HAS_OPENRGB = False
+    DeviceType = None
+
+
+def is_razer(device):
+    vendor = getattr(getattr(device, "metadata", None), "vendor", "") or ""
+    return "razer" in vendor.lower() or device.name.lower().startswith("razer")
+
+
+def choose_mode(device, overrides=None):
+    """Which OpenRGB mode to drive a device in, given we only ever send one
+    solid color. Returns a lower-case mode name, or None to skip.
+
+    Direct (per-LED software control) is OpenRGB's mode for this and works
+    for most controllers - RAM included. Motherboards prefer Static:
+    their addressable headers (MSI JRAINBOW and friends) depend on
+    user-entered LED counts and are where Direct mode most often blanks
+    LEDs instead of lighting them, while Static just lights every LED one
+    color - exactly what's wanted here. overrides ({device name: mode}, from
+    host_config.json "openrgb_modes") wins when the named mode exists."""
+    names = {m.name.lower() for m in device.modes}
+    wanted = (overrides or {}).get(device.name)
+    if wanted and wanted.lower() in names:
+        return wanted.lower()
+    is_board = DeviceType is not None and getattr(device, "type", None) == DeviceType.MOTHERBOARD
+    for mode in (("static", "direct") if is_board else ("direct", "static")):
+        if mode in names:
+            return mode
+    return None
 
 RAZER_CHROMA_BASE = "http://localhost:54235"
 
@@ -63,6 +91,8 @@ class OpenRGBBackend:
         self.client = None
         self._saved_modes = {}
         self.status = "off"
+        self.exclude = None        # predicate(device) -> True to leave a device alone (set by RgbSync)
+        self.mode_overrides = {}   # {device name: mode}, see choose_mode
 
     def _connect(self):
         return OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
@@ -120,13 +150,12 @@ class OpenRGBBackend:
         self._wait_for_devices()
 
         claimed = 0
+        skipped = []
         for device in self.client.devices:
-            # "Direct" is OpenRGB's per-LED software-control mode and the
-            # right one where it exists; some controllers only offer
-            # "Static", which takes a single color just as well for our
-            # purposes. A device with neither can't be driven - skip it.
-            mode_names = {m.name.lower() for m in device.modes}
-            target = next((m for m in ("direct", "static") if m in mode_names), None)
+            if self.exclude and self.exclude(device):
+                skipped.append(device.name)
+                continue
+            target = choose_mode(device, self.mode_overrides)
             if target is None:
                 log.warning("OpenRGB: %s has no Direct or Static mode - leaving it alone", device.name)
                 continue
@@ -137,8 +166,10 @@ class OpenRGBBackend:
             except Exception as exc:
                 self._saved_modes.pop(device.id, None)
                 log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
-        log.info("OpenRGB: claimed %d of %d device(s): %s", claimed, len(self.client.devices),
-                 ", ".join(d.name for d in self.client.devices if d.id in self._saved_modes))
+                continue
+            log.info("OpenRGB: %s -> %s mode", device.name, target)
+        log.info("OpenRGB: claimed %d of %d device(s)%s", claimed, len(self.client.devices),
+                 f"; left to Synapse: {', '.join(skipped)}" if skipped else "")
         self.status = f"{claimed} device{'s' if claimed != 1 else ''}"
         return claimed > 0
 
@@ -190,7 +221,7 @@ class RazerChromaBackend:
     APP_INFO = {
         "title": "MTG Wallpapers",
         "description": "Ambient color sync from the MTG wallpaper slideshow",
-        "author": {"name": "Phil Wingfield", "contact": ""},
+        "author": {"name": "Phil Wingfield", "contact": "https://github.com/pewingfield/mtg-wallpapers"},
         "device_supported": list(ENDPOINTS),
         "category": "application",
     }
@@ -229,7 +260,11 @@ class RazerChromaBackend:
             self.status = "connected"
             log.info("Razer Chroma: session opened at %s", self.session_uri)
         else:
-            self.status = "Synapse refused the session"
+            # Log exactly what came back - the error code is the only clue
+            # to why (Chroma Connect off, the app disabled in Synapse's
+            # Chroma Apps list, or a rejected field in APP_INFO).
+            self.status = f"Synapse refused the session ({resp})"
+            log.warning("Razer Chroma: Synapse refused the session: %r", resp)
         return bool(self.session_uri)
 
     def _start_heartbeat(self):
@@ -286,9 +321,18 @@ class RgbSync:
     back to False releases both cleanly, every time, even if only one
     backend was actually reachable."""
 
-    def __init__(self, openrgb_launcher=None):
+    RAZER_VIA = ("auto", "synapse", "openrgb")
+
+    def __init__(self, openrgb_launcher=None, razer_via="auto"):
         self.openrgb = OpenRGBBackend(launcher=openrgb_launcher)
         self.razer = RazerChromaBackend()
+        # Who drives Razer hardware while sync is on:
+        #   auto    - Synapse's Chroma SDK if it grants a session, else OpenRGB
+        #   synapse - Chroma SDK only; OpenRGB never touches Razer devices
+        #   openrgb - OpenRGB only; no Chroma session is opened
+        # Never both at once: OpenRGB writing to Razer devices while a
+        # Chroma session also does is the fight this split exists to avoid.
+        self.razer_via = razer_via
         self.enabled = False
         self._lock = threading.Lock()
 
@@ -303,11 +347,31 @@ class RgbSync:
             # from being handled, and must never leave self.enabled out
             # of sync with reality - that's the "always safe to call,
             # never half-claimed" guarantee the class docstring makes.
-            for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+            if enabled:
+                via = self.razer_via if self.razer_via in self.RAZER_VIA else "auto"
+                razer_live = False
+                if via != "openrgb":
+                    try:
+                        razer_live = bool(self.razer.start())
+                    except Exception:
+                        log.exception("Razer Chroma backend failed to start")
+                synapse_owns_razer = via == "synapse" or (via == "auto" and razer_live)
+                self.openrgb.exclude = is_razer if synapse_owns_razer else None
+                if via == "auto" and not razer_live:
+                    log.info("Synapse didn't grant a Chroma session - Razer devices will be driven through OpenRGB")
                 try:
-                    backend.start() if enabled else backend.stop()
+                    self.openrgb.start()
                 except Exception:
-                    log.exception("%s backend failed to %s", name, "start" if enabled else "stop")
+                    log.exception("OpenRGB backend failed to start")
+                if not synapse_owns_razer and via != "synapse":
+                    reason = getattr(self.razer, "status", "")
+                    self.razer.status = "via OpenRGB" + (f" (Synapse: {reason})" if via == "auto" and reason else "")
+            else:
+                for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+                    try:
+                        backend.stop()
+                    except Exception:
+                        log.exception("%s backend failed to stop", name)
             self.enabled = enabled
             return self.enabled
 

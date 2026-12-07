@@ -86,6 +86,13 @@ RGB sync is off until you turn it on. It uses two backends:
   Once started it stays in the tray until you close it. Anything that
   doesn't show up in OpenRGB's own device list can't be synced.
 
+Razer gear is driven by exactly one of the two at a time: Synapse if it
+grants a Chroma session, otherwise OpenRGB. Force either with
+`"razer_via": "synapse"` or `"openrgb"` in `host_config.json`. OpenRGB drives
+motherboards in Static mode and everything else in Direct mode; if a
+device stays dark, `"openrgb_modes": {"<name as shown in OpenRGB>": "static"}`
+(or `"direct"`) overrides it.
+
 If a backend isn't reachable when you turn sync on, a tray notification
 says which and why. iCUE or L-Connect running alongside OpenRGB can fight
 it for the same hardware while sync is on; if lights flicker, close them.

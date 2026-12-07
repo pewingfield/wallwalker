@@ -364,3 +364,167 @@ def test_tray_icon_class_falls_back_without_pystray_internals(monkeypatch):
     monkeypatch.setattr(host_app, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
     monkeypatch.setattr(host_app.sys, "platform", "win32")
     assert host_app.tray_icon_class() is Base
+
+
+# --- rotation and double-faced cards ------------------------------------
+
+class _Sched:
+    """Fake after()/after_cancel(): records timers, run() fires the earliest."""
+    def __init__(self):
+        self.now, self.timers, self._id = 0, {}, 0
+
+    def after(self, ms, fn):
+        self._id += 1
+        self.timers[self._id] = (self.now + ms, fn)
+        return self._id
+
+    def cancel(self, tid):
+        self.timers.pop(tid, None)
+
+    def run(self):
+        tid = min(self.timers, key=lambda t: self.timers[t][0])
+        when, fn = self.timers.pop(tid)
+        self.now = when
+        fn()
+        return when
+
+
+class _Win:
+    def __init__(self, index, left):
+        self.index, self.monitor, self.shown = index, {"left": left, "top": 0}, []
+
+    def show(self, path):
+        self.shown.append(path.name)
+
+
+def _library_dir(tmp_path, names):
+    for n in names:
+        (tmp_path / n).write_bytes(b"")
+    return tmp_path
+
+
+FRONT = "Delver of Secrets [ISD-51] face1 11223344.jpg"
+BACK = "Insectile Aberration [ISD-51] face2 11223344.jpg"
+
+
+def _rotator(tmp_path, names, cfg=None, n=2):
+    d = _library_dir(tmp_path, names)
+    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d), **(cfg or {})}
+    # Deliberately created primary-first/out of physical order, like list_monitors().
+    wins = [_Win(i, left) for i, left in enumerate([0, 1920, -1920][:n])]
+    sched = _Sched()
+    paused = {"v": False}
+    rot = host_app.Rotator(wins, get_cfg=lambda: cfg, is_paused=lambda: paused["v"],
+                           after=sched.after, cancel=sched.cancel)
+    return rot, wins, sched, paused, cfg
+
+
+def test_face_key_and_library_pairs(tmp_path):
+    assert host_app.face_key(FRONT) == (("ISD-51", "11223344"), 1)
+    assert host_app.face_key("Lightning Bolt [M10-146] aabbccdd.jpg") is None
+    lib = host_app.Library()
+    lib.refresh(_library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg",
+                                        "Lone Face [XYZ-1] face1 99999999.jpg"]))
+    assert [p.name for p in lib.faces_of(tmp_path / BACK)] == [FRONT, BACK]
+    # A face whose sibling is missing counts as a normal single card.
+    assert sorted(p.name for p in lib.singles) == ["Lightning Bolt [M10-146] aabbccdd.jpg",
+                                                   "Lone Face [XYZ-1] face1 99999999.jpg"]
+
+
+def test_sync_mode_advances_all_monitors_together(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(10)])
+    rot.start()
+    assert sched.run() == 0
+    assert [len(w.shown) for w in wins] == [1, 1]
+    assert sched.run() == 60_000  # one timer drives both
+    assert [len(w.shown) for w in wins] == [2, 2]
+    assert len(sched.timers) == 1
+
+
+def test_no_card_on_two_monitors_at_once(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(6)])
+    rot.start()
+    for _ in range(5):
+        sched.run()
+        assert wins[0].shown[-1] != wins[1].shown[-1]
+
+
+def test_cascade_mode_offsets_monitors_left_to_right(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(10)],
+                                      {"rotation_mode": "cascade", "cascade_seconds": 3}, n=3)
+    rot.start()
+    order = []
+    for _ in range(3):
+        sched.run()
+        order.append((sched.now, [len(w.shown) for w in wins]))
+    # Physical order is left -1920 (win 2), 0 (win 0), 1920 (win 1), 3s apart.
+    assert order == [(0, [0, 0, 1]), (3000, [1, 0, 1]), (6000, [1, 1, 1])]
+
+
+def test_dfc_front_left_back_right_in_sync(tmp_path, monkeypatch):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [FRONT, BACK] + [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(5)])
+    # Force the lead to draw the BACK face: it should still show the front.
+    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+                        tmp_path / BACK if any(p.name == BACK for p in pool) else pool[0])
+    rot.start()
+    sched.run()
+    assert wins[0].shown == [FRONT] and wins[1].shown == [BACK]
+
+
+def test_dfc_back_follows_one_step_later_in_cascade(tmp_path, monkeypatch):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [FRONT, BACK, "Bolt [M10-1] 0000000a.jpg"],
+                                      {"rotation_mode": "cascade", "cascade_seconds": 3})
+    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+                        tmp_path / FRONT if any(p.name == FRONT for p in pool) else pool[0])
+    rot.start()
+    sched.run()  # lead (left) at t=0
+    assert wins[0].shown == [FRONT] and wins[1].shown == []
+    sched.run()  # right neighbour at t=3s takes the queued back face
+    assert wins[1].shown == [BACK]
+
+
+def test_non_lead_monitor_never_draws_a_lone_face(tmp_path):
+    names = [FRONT, BACK, "Bolt [M10-1] 0000000a.jpg", "Shock [M10-2] 0000000b.jpg"]
+    rot, wins, sched, _, _ = _rotator(tmp_path, names)
+    rot.start()
+    for _ in range(40):
+        sched.run()
+        right = wins[1].shown[-1]
+        if right in (FRONT, BACK):
+            assert right == BACK and wins[0].shown[-1] == FRONT  # only ever as the pair's back
+
+
+def test_dfc_pairs_off_or_single_monitor_shows_faces_individually(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [FRONT, BACK], n=1)
+    rot.start()
+    sched.run()
+    assert wins[0].shown[0] in (FRONT, BACK) and not rot.queued
+
+
+def test_pause_holds_and_skip_forces(tmp_path):
+    rot, wins, sched, paused, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(5)])
+    rot.start()
+    sched.run()
+    paused["v"] = True
+    sched.run()
+    sched.run()
+    assert [len(w.shown) for w in wins] == [1, 1]  # held while paused
+    rot.skip()
+    assert [len(w.shown) for w in wins] == [2, 2]  # skip advances even while paused
+    assert len(sched.timers) == 1
+
+
+def test_library_rescans_only_when_folder_changes(tmp_path, monkeypatch):
+    _library_dir(tmp_path, ["A [S-1] 00000001.jpg"])
+    calls = []
+    real = host_app.list_images
+    monkeypatch.setattr(host_app, "list_images", lambda d: calls.append(d) or real(d))
+    lib = host_app.Library()
+    lib.refresh(tmp_path)
+    lib.refresh(tmp_path)
+    assert len(calls) == 1
+    import os
+    (tmp_path / "B [S-2] 00000002.jpg").write_bytes(b"")
+    os.utime(tmp_path, (time.time() + 5, time.time() + 5))  # guarantee a visible mtime change
+    lib.refresh(tmp_path)
+    assert len(calls) == 2 and len(lib.files) == 2

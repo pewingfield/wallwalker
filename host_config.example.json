@@ -4,8 +4,17 @@
   "transition_seconds": 1.5,
   "transition_fps": 30,
   "shuffle": true,
+  "rotation_mode": "sync",
+  "cascade_seconds": 3,
+  "dfc_pairs": true,
+
   "rgb_override_enabled": false,
   "led_saturationboost": 1.4,
+  "razer_via": "auto",
+  "razer_release": "delete",
+  "openrgb_off_profile": "MTG Wallpapers Off",
+  "openrgb_modes": {},
+  "pin_strategy": "auto",
 
   "server_url": "http://127.0.0.1:8765/",
   "show_debug_swatches": false,

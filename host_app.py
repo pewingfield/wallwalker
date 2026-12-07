@@ -61,7 +61,6 @@ QUIT_REQUEST_PATH = HERE / "host_app.quit"
 WINDOW_TITLE = "MTG Wallpaper Host"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 OPENRGB_TASK = "MTG Wallpapers OpenRGB"  # registered by setup-openrgb.ps1
-MONITOR_STAGGER_MS = 3000  # offset between monitors' rotations, so two full-screen crossfades never run at once
 
 DEFAULTS = {
     "wallpaper_dir": None,  # falls back to mtg_wallpapers.IMAGES_DIR if unset
@@ -69,6 +68,9 @@ DEFAULTS = {
     "transition_seconds": 1.5,
     "transition_fps": 30,
     "shuffle": True,
+    "rotation_mode": "sync",   # sync: every monitor changes together | cascade: one after another
+    "cascade_seconds": 3,      # cascade mode: delay between neighbouring monitors
+    "dfc_pairs": True,         # double-faced cards: front on one monitor, back on the next
     "rgb_override_enabled": False,
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
@@ -200,6 +202,171 @@ def fit_to_screen(img, size):
     canvas = Image.new("RGB", size, (0, 0, 0))
     canvas.paste(fitted, ((size[0] - fitted.width) // 2, (size[1] - fitted.height) // 2))
     return canvas
+
+
+# The renderer names each face of a multi-image card
+# "<face name> [SET-NUM] face<N> <8-hex id>.jpg" (mtg_wallpapers.card_filename),
+# so faces of one card share the bracket and the id.
+_FACE_RE = re.compile(r"\[(?P<setnum>[^\]]+)\] face(?P<face>\d+) (?P<id>[0-9a-fA-F]{8})\.[A-Za-z]+$")
+
+
+def face_key(path):
+    """(card key, face number) for a face file of a multi-image card, else None."""
+    m = _FACE_RE.search(Path(path).name)
+    return ((m.group("setnum"), m.group("id").lower()), int(m.group("face"))) if m else None
+
+
+class Library:
+    """The wallpaper folder's image list plus a double-faced-card index,
+    re-read only when the folder's modification time changes (with ~55k
+    files, listing and parsing every tick per monitor was real work)."""
+
+    def __init__(self):
+        self._dir = None
+        self._mtime = None
+        self.files = []
+        self.singles = []     # files that aren't a face of a multi-image card
+        self._faces = {}      # card key -> face paths, front first
+
+    def refresh(self, directory):
+        directory = Path(directory)
+        try:
+            mtime = directory.stat().st_mtime
+        except OSError:
+            mtime = None
+        if directory == self._dir and mtime == self._mtime and mtime is not None:
+            return
+        self._dir, self._mtime = directory, mtime
+        self.files = list_images(directory)
+        groups = {}
+        for path in self.files:
+            key = face_key(path)
+            if key:
+                groups.setdefault(key[0], []).append((key[1], path))
+        self._faces = {k: [p for _, p in sorted(v)] for k, v in groups.items() if len(v) >= 2}
+        in_pairs = {p for faces in self._faces.values() for p in faces}
+        # A lone face (its sibling failed to download) behaves like a single card.
+        self.singles = [p for p in self.files if p not in in_pairs]
+
+    def faces_of(self, path):
+        """All faces (front first) if path belongs to a multi-image card, else None."""
+        key = face_key(path)
+        return self._faces.get(key[0]) if key else None
+
+
+class Rotator:
+    """Decides what every monitor shows next and when. Pure logic - the
+    windows only need .show(path) and .monitor, and scheduling goes
+    through after(ms, fn) -> id / cancel(id), so it's testable without Tk.
+
+    Windows are handled in physical left-to-right order. The leftmost one
+    is the "lead": when it draws a double-faced card (and dfc_pairs is on),
+    the card's other faces are queued for the monitors to its right, so the
+    front shows on the left and the back beside it. Non-lead monitors pick
+    only single-image cards, so a DFC never shows up as a stray lone face.
+    In sync mode all monitors advance together (faces flip at once); in
+    cascade mode each follows its left neighbour by cascade_seconds."""
+
+    def __init__(self, windows, get_cfg, is_paused, after, cancel, library=None):
+        self.order = sorted(windows, key=lambda w: (w.monitor["left"], w.monitor["top"]))
+        self.get_cfg = get_cfg
+        self.is_paused = is_paused
+        self.after = after
+        self.cancel = cancel
+        self.library = library or Library()
+        self.recent = []                 # shared, so two monitors never show the same card
+        self.cursor = [-1]               # sequential (shuffle off) position, shared
+        self.queued = {}                 # window -> path assigned by a DFC pairing
+        self._timers = {}                # key -> timer id
+        self.warned_empty = False
+
+    # --- scheduling -------------------------------------------------------
+
+    def _mode(self):
+        return "cascade" if self.get_cfg().get("rotation_mode") == "cascade" else "sync"
+
+    def _interval_ms(self):
+        return max(1, int(self.get_cfg().get("interval_seconds", 60))) * 1000
+
+    def _stagger_ms(self):
+        return max(0, int(float(self.get_cfg().get("cascade_seconds", 3)) * 1000))
+
+    def _set_timer(self, key, ms, fn):
+        old = self._timers.pop(key, None)
+        if old is not None:
+            self.cancel(old)
+        self._timers[key] = self.after(ms, fn)
+
+    def stop(self):
+        for timer in self._timers.values():
+            self.cancel(timer)
+        self._timers.clear()
+
+    def start(self, first_delay_ms=0):
+        """(Re)starts from scratch - also used when rotation settings change."""
+        self.stop()
+        if self._mode() == "sync":
+            self._set_timer("sync", first_delay_ms, self._sync_cycle)
+        else:
+            for i, w in enumerate(self.order):
+                self._set_timer(w, first_delay_ms + i * self._stagger_ms(), lambda w=w: self._cascade_tick(w))
+
+    def skip(self):
+        """Advance every monitor now (even while paused), then carry on."""
+        self.stop()
+        self._advance(self.order, force=True)
+        if self._mode() == "sync":
+            self._set_timer("sync", self._interval_ms(), self._sync_cycle)
+        else:
+            for i, w in enumerate(self.order):
+                self._set_timer(w, self._interval_ms() + i * self._stagger_ms(), lambda w=w: self._cascade_tick(w))
+
+    def _sync_cycle(self):
+        if not self.is_paused():
+            self._advance(self.order)
+        self._set_timer("sync", 1000 if self.is_paused() else self._interval_ms(), self._sync_cycle)
+
+    def _cascade_tick(self, window):
+        if not self.is_paused():
+            self._advance([window])
+        self._set_timer(window, 1000 if self.is_paused() else self._interval_ms(),
+                        lambda: self._cascade_tick(window))
+
+    # --- choosing -------------------------------------------------------
+
+    def _advance(self, windows, force=False):
+        cfg = self.get_cfg()
+        self.library.refresh(wallpaper_dir(cfg))
+        if not self.library.files:
+            if not self.warned_empty:
+                log.warning("No wallpaper images in %s - has mtg_wallpapers.py been run yet?", wallpaper_dir(cfg))
+                self.warned_empty = True
+            return
+        self.warned_empty = False
+        for w in windows:
+            path = self.choose(w)
+            if path:
+                w.show(path)
+
+    def choose(self, window):
+        if window in self.queued:
+            return self.queued.pop(window)
+        cfg = self.get_cfg()
+        pairing = cfg.get("dfc_pairs", True) and len(self.order) > 1
+        is_lead = window is self.order[0]
+        pool = self.library.files if (is_lead or not pairing) else (self.library.singles or self.library.files)
+        path = pick_next(pool, self.recent, cfg.get("shuffle", True), self.cursor)
+        if path is None or not (pairing and is_lead):
+            return path
+        faces = self.library.faces_of(path)
+        if not faces:
+            return path
+        # Lead shows the front whichever face was drawn; the rest go right.
+        neighbours = self.order[1:]
+        for w, face in zip(neighbours, faces[1:]):
+            self.queued[w] = face
+        log.info("Double-faced card: %s", " | ".join(f.name for f in faces[:len(self.order)]))
+        return faces[0]
 
 
 def dominant_colors(img, max_colors=6):
@@ -824,25 +991,21 @@ def setup_file_logging():
 # ---------------------------------------------------------------------------
 
 class MonitorWindow:
-    """A borderless window covering one monitor with its own rotation,
-    crossfade and recent-history. Only the primary monitor's window
-    feeds RGB."""
+    """A borderless window covering one monitor. Display only - what to
+    show and when is Rotator's job. Only the primary monitor feeds RGB."""
 
-    def __init__(self, tk_root, index, monitor, cfg, rgb_worker, state):
+    def __init__(self, tk_root, index, monitor, cfg, rgb_worker):
         import tkinter as tk
 
         self.index = index
         self.monitor = monitor
         self.cfg = cfg
         self.rgb = rgb_worker
-        self.state = state
         self.is_primary = monitor["primary"]
         self.screen_size = (monitor["width"], monitor["height"])
-        self.recent = []
-        self.cursor = [index - 1]  # sequential mode: each monitor starts one card further along
         self.current_img = None   # the image the current/last fade is heading to
         self.shown_img = None     # whatever frame is actually on screen right now
-        self.after_id = None
+        self.photo = None
         self._fade_gen = 0
 
         self.win = tk.Toplevel(tk_root)
@@ -866,11 +1029,16 @@ class MonitorWindow:
             return fit_to_screen(img.convert("RGB"), self.screen_size)
 
     def _show(self, img):
+        """Pastes into one reused PhotoImage rather than allocating a new
+        full-screen Tk image every frame - the expensive part of a fade,
+        and it matters more now that synced monitors fade simultaneously."""
         from PIL import ImageTk
 
-        photo = ImageTk.PhotoImage(img)
-        self.label.configure(image=photo)
-        self.label.image = photo  # Tkinter doesn't hold its own reference
+        if self.photo is not None and (self.photo.width(), self.photo.height()) == img.size:
+            self.photo.paste(img)
+        else:
+            self.photo = ImageTk.PhotoImage(img)
+            self.label.configure(image=self.photo)
         self.shown_img = img
 
     def _crossfade_to(self, next_img):
@@ -888,6 +1056,7 @@ class MonitorWindow:
             return
         steps = max(1, int(self.cfg.get("transition_fps", 30) * self.cfg.get("transition_seconds", 1.5)))
         delay = max(1, int(self.cfg.get("transition_seconds", 1.5) * 1000 / steps))
+        began = time.monotonic()
 
         def step(i=1):
             if gen != self._fade_gen:
@@ -895,45 +1064,28 @@ class MonitorWindow:
             self._show(next_img if i >= steps else Image.blend(start, next_img, i / steps))
             if i < steps:
                 self.win.after(delay, step, i + 1)
+            else:
+                took = time.monotonic() - began
+                log.info("Monitor %d fade: %d frames in %.2fs (%.0f fps)", self.index, steps, took,
+                         steps / took if took else 0)
 
         step()
 
-    def tick(self, force=False):
-        if self.state["paused"] and not force:
-            self.after_id = self.win.after(1000, self.tick)
+    def show(self, path):
+        try:
+            img = self._load(path)
+        except Exception:
+            log.exception("Could not load %s", path)
             return
-        directory = wallpaper_dir(self.cfg)
-        path = pick_next(list_images(directory), self.recent, self.cfg.get("shuffle", True), self.cursor)
-        if path:
-            try:
-                img = self._load(path)
-                self._crossfade_to(img)
-                log.info("Monitor %d: %s", self.index, path.name)
-                if self.is_primary:
-                    colors = dominant_colors(img)
-                    if colors:
-                        self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
-            except Exception:
-                log.exception("Could not load/show %s", path)
-        else:
-            log.warning("No wallpaper images in %s - has mtg_wallpapers.py been run yet?", directory)
-        interval_ms = max(1, int(self.cfg.get("interval_seconds", 60))) * 1000
-        self.after_id = self.win.after(interval_ms, self.tick)
+        self._crossfade_to(img)
+        log.info("Monitor %d: %s", self.index, path.name)
+        self.push_current_color()
 
     def push_current_color(self):
         if self.is_primary and self.current_img is not None:
             colors = dominant_colors(self.current_img)
             if colors:
                 self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
-
-    def skip_now(self):
-        """Advances immediately, even while paused."""
-        if self.after_id is not None:
-            try:
-                self.win.after_cancel(self.after_id)
-            except Exception:
-                pass
-        self.tick(force=True)
 
 
 # ---------------------------------------------------------------------------
@@ -966,7 +1118,9 @@ def main():
     state = {"cfg": cfg, "paused": False, "rgb_status": None, "openrgb_ready": openrgb_task_exists()}
     root = tk.Tk()
     root.withdraw()  # owns the event loop; never shown itself
-    windows = [MonitorWindow(root, i, m, cfg, rgb_worker, state) for i, m in enumerate(monitors)]
+    windows = [MonitorWindow(root, i, m, cfg, rgb_worker) for i, m in enumerate(monitors)]
+    rotator = Rotator(windows, get_cfg=lambda: state["cfg"], is_paused=lambda: state["paused"],
+                      after=root.after, cancel=root.after_cancel)
 
     tray = {"icon": None, "light": taskbar_is_light()}
 
@@ -1005,9 +1159,14 @@ def main():
     signal.signal(signal.SIGTERM, lambda signum, frame: shutdown())
 
     def apply_cfg(new_cfg):
-        if new_cfg.get("pin_strategy", "auto") != state["cfg"].get("pin_strategy", "auto"):
+        old = state["cfg"]
+        if new_cfg.get("pin_strategy", "auto") != old.get("pin_strategy", "auto"):
             pin_all(windows, new_cfg.get("pin_strategy", "auto"))
         state["cfg"] = new_cfg
+        rotation_keys = ("rotation_mode", "cascade_seconds", "interval_seconds")
+        if any(new_cfg.get(k) != old.get(k) for k in rotation_keys):
+            log.info("Rotation settings changed - restarting rotation (%s)", new_cfg.get("rotation_mode"))
+            rotator.start(first_delay_ms=rotator._interval_ms())
         for w in windows:
             w.cfg = new_cfg
         configure_rgb(rgb, new_cfg)
@@ -1035,8 +1194,7 @@ def main():
             state["paused"] = not state["paused"]
             log.info("Rotation %s", "paused" if state["paused"] else "resumed")
         elif name == "skip":
-            for w in windows:
-                w.skip_now()
+            rotator.skip()
         elif name == "open_config":
             open_config_file()
         elif name == "open_log":
@@ -1108,8 +1266,7 @@ def main():
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
     root.after(300, lambda: pin_all(windows, cfg.get("pin_strategy", "auto")))
-    for w in windows:
-        w.win.after(500 + w.index * MONITOR_STAGGER_MS, w.tick)
+    rotator.start(first_delay_ms=500)
     threading.Thread(target=watch_config, args=(lambda c: UI_ACTIONS.put(("reload", c)),),
                      daemon=True, name="watch_config").start()
 

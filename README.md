@@ -107,6 +107,14 @@ If a backend isn't reachable when you turn sync on, a tray notification
 says which and why. iCUE or L-Connect running alongside OpenRGB can fight
 it for the same hardware while sync is on; if lights flicker, close them.
 
+**Multiple monitors:** each monitor shows its own card. With
+`"rotation_mode": "sync"` (the default) they all change together; `"cascade"`
+changes them one after another, left to right, `cascade_seconds` apart.
+With `"dfc_pairs": true` (default), when a double-faced card comes up its
+front shows on the leftmost monitor and its back on the one to its right -
+flipping together in sync mode, or the back following a beat later in
+cascade mode.
+
 Editing `host_config.json` by hand: it's plain JSON, so a Windows path
 needs doubled backslashes (`"C:\\Users\\you\\wallpapers"`) or forward
 slashes (`"C:/Users/you/wallpapers"`). An invalid file is logged (with the

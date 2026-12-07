@@ -1204,8 +1204,10 @@ def process_image_bytes(content, *, rotate_if_portrait, name, artist, set_code=N
         img.convert("RGB").save(buf, format="JPEG", quality=92)
         return buf.getvalue()
     except Exception as exc:
-        logging.warning("Image processing failed: %s (saving as-is)", exc)
-        return content
+        # Raise rather than save the raw bytes: if Pillow can't read it, it
+        # isn't a usable wallpaper, and saving it would make every later run
+        # skip it. download_image records the error and retries next run.
+        raise ValueError(f"image processing failed: {exc}") from exc
 
 
 # ----------------------------------------------------------------------
@@ -1264,6 +1266,12 @@ def download_image(target, session):
         r.raise_for_status()
         if len(r.content) < 1000:
             return filename, "error", "response too small"
+        # A CDN block or challenge page can come back as 200 text/html;
+        # saved as a .jpg it would be a broken wallpaper that every later
+        # run skips (size > 1000), so it would never be retried.
+        content_type = r.headers.get("Content-Type", "")
+        if content_type and not content_type.lower().startswith("image/"):
+            return filename, "error", f"not an image ({content_type.split(';')[0]})"
 
         content = process_image_bytes(
             r.content,

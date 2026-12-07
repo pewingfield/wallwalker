@@ -222,7 +222,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     items = _items(host_app.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
-                                        "Open config file", "Open log file", "Quit"]
+                                        "Open config file", "Open log file", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
     assert status.enabled is False
     assert rgb.checked(None) is False and pause.checked(None) is False
@@ -250,7 +250,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
         if item.enabled:
             item(icon)
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("skip",), ("setup_openrgb",),
-                        ("open_config",), ("open_log",), ("quit",)]
+                        ("open_config",), ("open_log",), ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
 
 
@@ -530,3 +530,65 @@ def test_library_rescans_only_when_folder_changes(tmp_path, monkeypatch):
     os.utime(tmp_path, (time.time() + 5, time.time() + 5))  # guarantee a visible mtime change
     lib.refresh(tmp_path)
     assert len(calls) == 2 and len(lib.files) == 2
+
+
+
+# --- self-restart on code updates ---------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def _watcher(validate=lambda: (True, "")):
+    mtimes = {"host_app.py": 1.0, "rgb_sync.py": 1.0}
+    clock = _Clock()
+    w = host_app.CodeWatcher(lambda: dict(mtimes), validate, clock=clock, settle_seconds=3)
+    return w, mtimes, clock
+
+
+def test_code_watcher_quiet_when_nothing_changes():
+    w, _, clock = _watcher()
+    for _ in range(5):
+        clock.t += 2
+        assert w.poll() is None
+
+
+def test_code_watcher_waits_for_pull_to_settle_then_restarts():
+    w, mtimes, clock = _watcher()
+    mtimes["host_app.py"] = 2.0          # git pull writes the first file
+    assert w.poll() is None
+    clock.t += 2
+    mtimes["rgb_sync.py"] = 2.0          # ...and another, two seconds later
+    assert w.poll() is None
+    clock.t += 2
+    assert w.poll() is None              # only 2s since the last change
+    clock.t += 2
+    assert w.poll() == ("restart", ["host_app.py", "rgb_sync.py"])
+
+
+def test_code_watcher_reports_broken_once_and_keeps_running():
+    calls = []
+    w, mtimes, clock = _watcher(validate=lambda: calls.append(1) or (False, "ModuleNotFoundError: No module named 'x'"))
+    mtimes["host_app.py"] = 2.0
+    w.poll()
+    clock.t += 4
+    assert w.poll() == ("broken", "ModuleNotFoundError: No module named 'x'")
+    for _ in range(3):
+        clock.t += 4
+        assert w.poll() is None          # not re-reported, not re-validated
+    assert len(calls) == 1
+    # A fix lands (another pull): validated again, and this time restarts.
+    w.validate = lambda: (True, "")
+    mtimes["host_app.py"] = 3.0
+    w.poll()
+    clock.t += 4
+    assert w.poll() == ("restart", ["host_app.py"])
+
+
+def test_validate_code_against_this_repo():
+    ok, detail = host_app.validate_code()
+    assert ok, detail

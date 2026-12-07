@@ -70,7 +70,15 @@ right-click for:
 | Skip to next card | Advances every monitor now, even while paused |
 | Set up OpenRGB... | Shown until OpenRGB is set up - runs `setup-openrgb.ps1` |
 | Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
+| Restart | Restarts the host in place |
 | Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
+
+**Updating:** `git pull` in the project folder - that's it. The host
+notices its own code changed, waits for the pull to finish, test-loads the
+new version in a separate process and, if that works, restarts itself into
+it. If the new version won't load (say it needs a package you haven't
+installed - re-run `install.bat`), it keeps running the old one and a tray
+notification says why.
 
 RGB sync is off until you turn it on. It uses two backends:
 

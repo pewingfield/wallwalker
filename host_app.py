@@ -152,6 +152,88 @@ def watch_config(on_change, poll_seconds=5):
         last_mtime = mtime
 
 
+# Files whose change means the running host is out of date (host_app
+# imports mtg_wallpapers, which imports rotation_overrides).
+CODE_FILES = ("host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py")
+
+
+class CodeWatcher:
+    """Notices the host's own code changing (a git pull) and decides when
+    it's safe to restart into it. Pure logic - mtimes, the clock and the
+    validation step are injected, so it's testable without real files.
+
+    poll() returns:
+      None                - nothing to do
+      ("restart", names)  - code changed, settled, and imports cleanly
+      ("broken", detail)  - code changed but the new version fails to import
+                            (reported once per change; the old version keeps
+                            running until the files change again)
+    "Settled" means unchanged for settle_seconds, so a pull that rewrites
+    files one after another is restarted into once, after it finishes."""
+
+    def __init__(self, get_mtimes, validate, clock=time.monotonic, settle_seconds=3):
+        self.get_mtimes = get_mtimes
+        self.validate = validate
+        self.clock = clock
+        self.settle = settle_seconds
+        self.baseline = get_mtimes()
+        self._pending = None       # mtimes seen at the last change
+        self._changed_at = None
+        self._reported_broken = None
+
+    def poll(self):
+        now_mtimes = self.get_mtimes()
+        if now_mtimes == self.baseline and self._pending is None:
+            return None
+        if now_mtimes != self._pending:
+            self._pending, self._changed_at = now_mtimes, self.clock()
+            return None
+        if self.clock() - self._changed_at < self.settle:
+            return None
+        changed = sorted(k for k in set(now_mtimes) | set(self.baseline)
+                         if now_mtimes.get(k) != self.baseline.get(k))
+        if now_mtimes == self._reported_broken:
+            return None
+        ok, detail = self.validate()
+        if ok:
+            return ("restart", changed)
+        self._reported_broken = now_mtimes
+        return ("broken", detail)
+
+
+def code_mtimes():
+    out = {}
+    for name in CODE_FILES:
+        try:
+            out[name] = (HERE / name).stat().st_mtime
+        except OSError:
+            out[name] = None
+    return out
+
+
+def validate_code():
+    """Imports the code as it now is on disk, in a separate interpreter, so
+    a syntax error or a newly required package that isn't installed yet
+    is caught before restarting into it."""
+    try:
+        result = _run_hidden([sys.executable, "-c", "import host_app, rgb_sync, mtg_wallpapers"], cwd=HERE,
+                             timeout=120)
+    except Exception as exc:
+        return False, f"couldn't run the check: {exc}"
+    if result.returncode == 0:
+        return True, ""
+    lines = [l for l in (result.stderr or result.stdout).strip().splitlines() if l.strip()]
+    return False, lines[-1] if lines else f"exit code {result.returncode}"
+
+
+def relaunch():
+    """Starts a fresh copy of the host (same interpreter, so pythonw stays
+    pythonw) that waits for this one to exit before taking over."""
+    flags = 0x00000008 | 0x00000200 if sys.platform == "win32" else 0  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+    subprocess.Popen([sys.executable, str(HERE / "host_app.py"), "--after-restart"], cwd=HERE,
+                     creationflags=flags, close_fds=True)
+
+
 # ---------------------------------------------------------------------------
 # Images and colors (pure logic)
 # ---------------------------------------------------------------------------
@@ -492,9 +574,9 @@ def rgb_status_text(state):
     return text
 
 
-def _run_hidden(args):
+def _run_hidden(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True,
-                          creationflags=0x08000000 if sys.platform == "win32" else 0)  # CREATE_NO_WINDOW
+                          creationflags=0x08000000 if sys.platform == "win32" else 0, **kwargs)  # CREATE_NO_WINDOW
 
 
 def openrgb_task_exists():
@@ -578,6 +660,7 @@ def build_tray_icon(state):
         pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
         pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Restart", lambda icon, item: UI_ACTIONS.put(("restart", "tray"))),
         pystray.MenuItem("Quit", lambda icon, item: (UI_ACTIONS.put(("quit",)), icon.stop())),
     )
     image = planeswalker_icon_image(64, light_background=taskbar_is_light())
@@ -965,20 +1048,27 @@ def pin_all(windows, strategy="auto"):
         log.info("  desktop after: %s", line)
 
 
-def acquire_single_instance():
+def acquire_single_instance(wait_seconds=0):
     """Named mutex: a second launch exits instead of opening a second set
     of windows and fighting the first for the RGB devices. The handle is
-    kept for the life of the process."""
+    kept for the life of the process. wait_seconds > 0 is for a self-
+    restart: the new copy waits for the old one to finish shutting down."""
     if sys.platform != "win32":
         return True
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    handle = kernel32.CreateMutexW(None, False, "Local\\MTGWallpaperHost")
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        return False
-    acquire_single_instance.handle = handle
-    return True
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        handle = kernel32.CreateMutexW(None, False, "Local\\MTGWallpaperHost")
+        if ctypes.get_last_error() != 183:  # not ERROR_ALREADY_EXISTS: it's ours
+            acquire_single_instance.handle = handle
+            return True
+        kernel32.CloseHandle(handle)  # that handle was to the other instance's mutex
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
 
 
 def setup_file_logging():
@@ -1107,9 +1197,12 @@ def main():
     setup_file_logging()
     enable_dpi_awareness()
 
-    if not acquire_single_instance():
+    restarted = "--after-restart" in sys.argv
+    if not acquire_single_instance(wait_seconds=30 if restarted else 0):
         log.info("Another MTG Wallpaper Host is already running - exiting.")
         return
+    if restarted:
+        log.info("Restarted")
     QUIT_REQUEST_PATH.unlink(missing_ok=True)  # stale request from a previous run
 
     if not CONFIG_PATH.exists():
@@ -1208,6 +1301,8 @@ def main():
             open_config_file()
         elif name == "open_log":
             open_file(LOG_PATH)
+        elif name == "notify":
+            notify(action[1])
         elif name == "rgb_status":
             status, enabled = action[1], action[2]
             state["rgb_status"] = status
@@ -1232,6 +1327,10 @@ def main():
             if state["openrgb_ready"] and state["cfg"].get("rgb_override_enabled", False):
                 rgb_worker.set_enabled(False)  # re-claim, now with OpenRGB available
                 rgb_worker.set_enabled(True)
+        elif name == "restart":
+            log.info("Restarting (%s)", action[1])
+            relaunch()
+            shutdown()
         elif name == "quit":
             shutdown()
 
@@ -1278,6 +1377,23 @@ def main():
     rotator.start(first_delay_ms=500)
     threading.Thread(target=watch_config, args=(lambda c: UI_ACTIONS.put(("reload", c)),),
                      daemon=True, name="watch_config").start()
+
+    def watch_code():
+        watcher = CodeWatcher(code_mtimes, validate_code)
+        while not stopping["done"]:
+            time.sleep(2)
+            result = watcher.poll()
+            if result and result[0] == "restart":
+                UI_ACTIONS.put(("restart", "code updated: " + ", ".join(result[1])))
+                return
+            if result and result[0] == "broken":
+                log.warning("Code changed but the new version doesn't load (%s) - staying on the running "
+                            "version", result[1])
+                UI_ACTIONS.put(("notify", "Update downloaded but it won't start: " + result[1] +
+                                ". Still running the previous version - re-run install.bat if it needs "
+                                "new packages."))
+
+    threading.Thread(target=watch_code, daemon=True, name="watch_code").start()
 
     try:
         root.mainloop()

@@ -27,6 +27,7 @@ works through - see Status below).
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
 | `host.bat` | Launches `host_app.py` headless via `pythonw` |
 | `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
+| `stream.py` | Lightweight mode: fetches and renders cards from Scryfall into a rolling cache |
 | `browser-extension/` | Edge/Chrome extension for Follow Scryfall - see below |
 | `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
 | `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
@@ -58,6 +59,24 @@ empty, removes the legacy Wallpaper Engine server task, registers the
 weekly refresh + at-logon tasks, adds a Start Menu shortcut, offers to set
 up OpenRGB, and starts the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
 shortcut (leaves wallpapers, config and packages alone).
+
+**Full library or lightweight?** If your wallpaper folder is empty, the
+installer asks:
+
+- **Lightweight (streaming)** - nothing to render. The host fetches cards
+  from Scryfall as it goes, renders them at your monitor's size with the
+  same look as the full library, and keeps a rolling cache (default 300 MB,
+  `stream_cache_mb`; oldest evicted) under `%LOCALAPPDATA%\MTGWallpapers`.
+  Offline, it keeps cycling what's cached. `"stream_query"` limits it to any
+  Scryfall search, e.g. `"set:dsk"` or `"t:dragon"`. Good for laptops and
+  small drives. Force it with `install.bat -Lightweight`.
+- **Full library** - renders every unique card art up front with
+  `mtg_wallpapers.py` (tens of GB, several hours) and refreshes weekly.
+  `install.bat -Full` switches back.
+
+Either way, a card you ask for that isn't on disk yet (Show a card, the
+command line, or Follow Scryfall on a printing you don't have) is fetched
+from Scryfall on the spot.
 
 Once running, everything lives in the **tray icon** (the planeswalker
 symbol, black or white to match your taskbar; may be in the `^` overflow) -

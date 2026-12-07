@@ -66,7 +66,13 @@ IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 OPENRGB_TASK = "MTG Wallpapers OpenRGB"  # registered by setup-openrgb.ps1
 
 DEFAULTS = {
+    # "local": rotate a pre-rendered library (wallpaper_dir). "stream": keep a
+    # small rolling cache fetched from Scryfall instead - see stream.py.
+    "library_mode": "local",
     "wallpaper_dir": None,  # falls back to mtg_wallpapers.IMAGES_DIR if unset
+    "stream_cache_dir": None,  # falls back to <MTG_WALLPAPER_DIR>\stream-cache
+    "stream_cache_mb": 300,
+    "stream_query": "",        # optional Scryfall search to draw from, e.g. "set:dsk" or "t:dragon"
     "interval_seconds": 60,
     "transition_seconds": 1.5,
     "transition_fps": 30,
@@ -248,7 +254,18 @@ def relaunch():
 # Images and colors (pure logic)
 # ---------------------------------------------------------------------------
 
+def stream_cache_dir(cfg):
+    if cfg.get("stream_cache_dir"):
+        return Path(cfg["stream_cache_dir"])
+    import mtg_wallpapers
+    return mtg_wallpapers.OUTPUT_DIR / "stream-cache"
+
+
 def wallpaper_dir(cfg):
+    """Where the rotator draws from: the stream cache in streaming mode,
+    otherwise the pre-rendered library."""
+    if cfg.get("library_mode") == "stream":
+        return stream_cache_dir(cfg)
     if cfg.get("wallpaper_dir"):
         return Path(cfg["wallpaper_dir"])
     import mtg_wallpapers  # reuse its MTG_WALLPAPER_DIR/IMAGES_DIR convention
@@ -503,7 +520,7 @@ class Rotator:
     def resume(self):
         self.held.clear()
 
-    def display(self, path, target="all", when="now", hold=False):
+    def display(self, path, target="all", when="now", hold=False, faces=None):
         """Show a specific card. target: "all" or a 0-based position in
         left-to-right order. On "all", a double-faced card spreads its faces
         left to right (front first) and a single card goes on every monitor;
@@ -513,7 +530,9 @@ class Rotator:
         Returns {position: filename} for logging/feedback."""
         path = Path(path)
         if target == "all":
-            faces = self.library.faces_of(path)
+            # faces: given explicitly for cards fetched on demand, which
+            # aren't in the library's face index.
+            faces = faces or self.library.faces_of(path)
             if faces and len(self.order) > 1:
                 assignment = dict(zip(self.order, faces))
             else:
@@ -627,7 +646,9 @@ def resolve_request(req, library, monitor_count):
     set (e.g. "ISD"), file (exact filename in the wallpaper folder),
     face (1 = front, 2 = back...), monitor ("all" or 1..N, left to right),
     when ("now" or "next"), hold (bool).
-    Returns ("resume",) / ("skip",) / ("show", path, target, when, hold).
+    Returns ("resume",) / ("skip",) / ("show", path, target, when, hold), or
+    ("fetch", {"name", "set", "face"}, target, when, hold) when the card isn't
+    in the library and should be fetched from Scryfall.
     Raises ValueError with a readable message for anything unusable."""
     action = req.get("action", "show")
     if action in ("resume", "skip"):
@@ -640,16 +661,21 @@ def resolve_request(req, library, monitor_count):
             raise ValueError(f"no file named {req['file']!r} in the wallpaper folder")
     elif req.get("card"):
         path = library.find_card(req["card"], req.get("set"))
-        if path is None:
-            raise ValueError(f"no card matching {req['card']!r}" + (f" in set {req['set']}" if req.get("set") else ""))
     else:
         raise ValueError("a show request needs 'card' or 'file'")
+    target, when, hold = _request_placement(req, monitor_count)
+    if path is None:
+        return ("fetch", {"name": req["card"], "set": req.get("set"), "face": req.get("face")}, target, when, hold)
     if req.get("face"):
         faces = library.faces_of(path) or [path]
         index = int(req["face"]) - 1
         if not 0 <= index < len(faces):
             raise ValueError(f"{card_name(path)} has {len(faces)} face(s), not {req['face']}")
         path = faces[index]
+    return ("show", path, target, when, hold)
+
+
+def _request_placement(req, monitor_count):
     monitor = req.get("monitor", "all")
     if str(monitor).lower() == "all":
         target = "all"
@@ -663,7 +689,7 @@ def resolve_request(req, library, monitor_count):
     when = req.get("when", "now")
     if when not in ("now", "next"):
         raise ValueError(f"when must be 'now' or 'next', not {when!r}")
-    return ("show", path, target, when, bool(req.get("hold", False)))
+    return target, when, bool(req.get("hold", False))
 
 
 # "Delver of Secrets // Insectile Aberration · Innistrad (ISD) #51 · Scryfall
@@ -1135,6 +1161,117 @@ class RgbWorker:
 
 
 # ---------------------------------------------------------------------------
+# Scryfall fetching (streaming mode + on-demand cards)
+# ---------------------------------------------------------------------------
+
+class StreamWorker:
+    """One background thread for everything that talks to Scryfall's API:
+    in streaming mode it keeps the cache topped up (a few new cards per
+    rotation, oldest evicted past stream_cache_mb), and in either mode it
+    fetches specific cards on demand - a Scryfall printing or a name that
+    isn't in the library. Results go back to the Tkinter thread through
+    `post` (UI_ACTIONS.put in the host)."""
+
+    def __init__(self, get_cfg, monitors, on_screen, post, fetcher_factory=None):
+        self.get_cfg = get_cfg
+        self.monitor_count = len(monitors)
+        # Render at the largest monitor's size; fit_to_screen handles the rest.
+        biggest = max(monitors, key=lambda m: m["width"] * m["height"])
+        self.target_size = (biggest["width"], biggest["height"])
+        self.on_screen = on_screen          # callable -> paths currently shown (never evicted)
+        self.post = post
+        self.jobs = queue.Queue()
+        self._factory = fetcher_factory
+        self._fetcher, self._fetcher_key = None, None
+        self._failing_since = None
+        self._thread = threading.Thread(target=self._run, daemon=True, name="stream_worker")
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self.jobs.put(("stop", {}))
+
+    def fetch(self, **job):
+        """job: kind="printing" (set, number) or "named" (name, set), plus
+        target, when, hold, face, and tag (e.g. "scryfall")."""
+        self.jobs.put(("fetch", job))
+
+    def fetcher(self):
+        cfg = self.get_cfg()
+        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""))
+        if key != self._fetcher_key:
+            import stream
+
+            make = self._factory or stream.StreamFetcher
+            self._fetcher = make(stream_cache_dir(cfg), target_size=self.target_size,
+                                 max_mb=cfg.get("stream_cache_mb", 300), query=cfg.get("stream_query", ""))
+            self._fetcher_key = key
+        return self._fetcher
+
+    def _streaming(self):
+        return self.get_cfg().get("library_mode") == "stream"
+
+    def _run(self):
+        next_top_up = 0.0
+        while True:
+            wait = max(0.2, next_top_up - time.monotonic()) if self._streaming() else 5.0
+            try:
+                kind, job = self.jobs.get(timeout=wait)
+            except queue.Empty:
+                kind, job = None, None
+            if kind == "stop":
+                return
+            if kind == "fetch":
+                self._on_demand(job)
+            if self._streaming() and time.monotonic() >= next_top_up:
+                next_top_up = time.monotonic() + self._top_up()
+
+    def _top_up(self):
+        """Fetches one batch; returns seconds until the next one."""
+        cfg = self.get_cfg()
+        f = self.fetcher()
+        minimum = max(24, self.monitor_count * 12)
+        was_empty = f.count() < self.monitor_count
+        try:
+            for _ in range(self.monitor_count):
+                f.fetch_random()
+            removed = f.evict(protect=self.on_screen())
+        except Exception as exc:
+            if self._failing_since is None:
+                log.warning("Streaming: couldn't fetch from Scryfall (%s) - cycling the %d cached cards, "
+                            "retrying every minute", exc, f.count())
+                self._failing_since = time.monotonic()
+            return 60.0
+        if self._failing_since is not None:
+            log.info("Streaming: Scryfall reachable again")
+            self._failing_since = None
+        if removed:
+            log.debug("Streaming: evicted %d old card(s)", removed)
+        if was_empty and f.count() >= self.monitor_count:
+            self.post(("skip",))  # first cards of an empty cache: fill the screens now
+        if f.count() < minimum:
+            return 0.2  # still building the initial cache
+        return max(10.0, float(cfg.get("interval_seconds", 60)))
+
+    def _on_demand(self, job):
+        f = self.fetcher()
+        try:
+            if job["kind"] == "printing":
+                paths = f.fetch_printing(job["set"], job["number"])
+            else:
+                paths = f.fetch_named(job["name"], job.get("set"))
+        except Exception as exc:
+            log.warning("Couldn't fetch %s from Scryfall: %s", job.get("name") or job.get("set"), exc)
+            self.post(("fetch_failed", job, str(exc)))
+            return
+        if not paths:
+            self.post(("fetch_failed", job, "Scryfall has no matching card"))
+            return
+        self.post(("show_fetched", job, paths))
+
+
+# ---------------------------------------------------------------------------
 # Win32: DPI, monitors, desktop pinning
 # ---------------------------------------------------------------------------
 
@@ -1598,12 +1735,13 @@ class CardPicker:
     """Tray > "Show a card...": type to search, pick a printing (with a
     preview), choose the monitor(s), now or next, and whether to hold."""
 
-    def __init__(self, root, library, monitor_count, on_submit):
+    def __init__(self, root, library, monitor_count, on_submit, on_fetch=None):
         import tkinter as tk
         from tkinter import ttk
 
         self.library = library
         self.on_submit = on_submit
+        self.on_fetch = on_fetch
         self.results = []
         self._pending = None
         self._preview = None
@@ -1680,7 +1818,10 @@ class CardPicker:
         self.listbox.delete(0, "end")
         for label, _, _ in self.results:
             self.listbox.insert("end", label)
-        self.status.configure(text=f"{len(self.results)} shown" + (" (refine to see more)" if len(self.results) == 300 else ""))
+        if not self.results and self.query.get().strip() and self.on_fetch:
+            self.status.configure(text="Not in your library - press Show to fetch it from Scryfall")
+        else:
+            self.status.configure(text=f"{len(self.results)} shown" + (" (refine to see more)" if len(self.results) == 300 else ""))
         if self.results:
             self.listbox.selection_set(0)
             self._show_preview()
@@ -1706,10 +1847,13 @@ class CardPicker:
 
     def _submit(self):
         path = self._selected()
-        if path is None:
-            return
         idx = self.target.current()
         target = "all" if idx <= 0 else idx - 1
+        if path is None:
+            query = self.query.get().strip()
+            if query and self.on_fetch:
+                self.status.configure(text=self.on_fetch(query, target, self.when.get(), self.hold.get()))
+            return
         result = self.on_submit(path, target, self.when.get(), self.hold.get())
         self.status.configure(text=result or "")
 
@@ -1764,13 +1908,31 @@ def main():
             scryfall_held.clear()
             rotator._reschedule_full_interval()
 
-    def show_card(path, target, when, hold):
-        """Shared by the tray picker and request files. Returns a status line."""
+    def show_card(path, target, when, hold, faces=None):
+        """Shared by the tray picker, request files and on-demand fetches.
+        Returns a status line."""
         rotator.library.refresh(wallpaper_dir(state["cfg"]))
-        placed = rotator.display(path, target, when, hold)
+        placed = rotator.display(path, target, when, hold, faces=faces)
         where = ", ".join(f"monitor {pos + 1}: {name}" for pos, name in sorted(placed.items()))
         log.info("Showing (%s%s): %s", when, ", held" if hold else "", where)
         return ("Queued" if when == "next" else "Showing") + (" and holding" if hold else "") + f" - {where}"
+
+    def scryfall_target():
+        if state["cfg"].get("scryfall_target", "primary") == "all":
+            return "all"
+        return next(i for i, w in enumerate(rotator.order) if w.is_primary)
+
+    def show_scryfall(path, faces=None):
+        release_scryfall_hold()
+        placed = rotator.display(path, scryfall_target(), "now", hold=True, faces=faces)
+        scryfall_held.update(w for w in rotator.order if rotator.order.index(w) in placed)
+        log.info("Scryfall: showing %s", ", ".join(f"monitor {i + 1}: {n}" for i, n in sorted(placed.items())))
+
+    stream_worker = StreamWorker(lambda: state["cfg"], monitors, lambda: list(rotator.on_screen.values()),
+                                 UI_ACTIONS.put)
+    stream_worker.start()
+    if cfg.get("library_mode") == "stream":
+        log.info("Streaming mode: cache at %s (up to %s MB)", stream_cache_dir(cfg), cfg.get("stream_cache_mb", 300))
 
     tray = {"icon": None, "light": taskbar_is_light()}
 
@@ -1798,6 +1960,7 @@ def main():
             return
         stopping["done"] = True
         log.info("Shutting down")
+        stream_worker.stop()
         server = locals_holder.get("scryfall_server")
         if server is not None:
             threading.Thread(target=server.shutdown, daemon=True).start()
@@ -1872,19 +2035,35 @@ def main():
                 return  # both the extension and the title watcher can report the same page
             state["scryfall_current"] = key
             rotator.library.refresh(wallpaper_dir(state["cfg"]))
-            path = (rotator.library.find_by_setnum(card["set"], card["number"])
-                    or rotator.library.find_card(card["name"].split(" // ")[0]))
-            if path is None:
-                log.info("Scryfall: %s (%s #%s) isn't in the wallpaper library", card["name"], card["set"], card["number"])
-                return
-            if state["cfg"].get("scryfall_target", "primary") == "all":
-                target = "all"
+            path = rotator.library.find_by_setnum(card["set"], card["number"])
+            if path is not None:
+                show_scryfall(path)
             else:
-                target = next(i for i, w in enumerate(rotator.order) if w.is_primary)
-            release_scryfall_hold()
-            placed = rotator.display(path, target, "now", hold=True)
-            scryfall_held.update(w for w in rotator.order if rotator.order.index(w) in placed)
-            log.info("Scryfall: showing %s", ", ".join(f"monitor {i + 1}: {n}" for i, n in sorted(placed.items())))
+                # Not in the library (or not cached yet): fetch that exact
+                # printing; fetch_failed falls back to the library by name.
+                stream_worker.fetch(kind="printing", set=card["set"], number=card["number"], name=card["name"],
+                                    tag="scryfall", key=key)
+        elif name == "show_fetched":
+            job, paths = action[1], action[2]
+            if job.get("tag") == "scryfall":
+                if job.get("key") == state.get("scryfall_current") and state["cfg"].get("scryfall_follow"):
+                    show_scryfall(paths[0], faces=paths)
+                return  # you've moved on since it was requested: don't show a stale card
+            face = int(job.get("face") or 0)
+            path = paths[face - 1] if 0 < face <= len(paths) else paths[0]
+            msg = show_card(path, job.get("target", "all"), job.get("when", "now"), job.get("hold", False),
+                            faces=None if face else paths)
+            if picker["window"] is not None and picker["window"].alive():
+                picker["window"].status.configure(text=msg)
+        elif name == "fetch_failed":
+            job, why = action[1], action[2]
+            if job.get("tag") == "scryfall":
+                fallback = rotator.library.find_card(job["name"].split(" // ")[0])
+                if fallback is not None and job.get("key") == state.get("scryfall_current"):
+                    log.info("Scryfall: couldn't fetch %s %s (%s) - showing another printing", job["set"], job["number"], why)
+                    show_scryfall(fallback)
+                return
+            notify(f"Couldn't get {job.get('name')!r} from Scryfall: {why}")
         elif name == "scryfall_left":
             state["scryfall_current"] = None
             release_scryfall_hold()
@@ -1893,7 +2072,11 @@ def main():
                 picker["window"].raise_()
             else:
                 rotator.library.refresh(wallpaper_dir(state["cfg"]))
-                picker["window"] = CardPicker(root, rotator.library, len(windows), show_card)
+                picker["window"] = CardPicker(
+                    root, rotator.library, len(windows), show_card,
+                    on_fetch=lambda query, target, when, hold: (
+                        stream_worker.fetch(kind="named", name=query, target=target, when=when, hold=hold),
+                        f"Not in the library - fetching {query!r} from Scryfall...")[1])
         elif name == "skip":
             rotator.skip()
         elif name == "open_config":
@@ -1969,6 +2152,11 @@ def main():
                         log.info("Rotation resumed (request)")
                     elif resolved[0] == "skip":
                         rotator.skip()
+                    elif resolved[0] == "fetch":
+                        info, target, when, hold = resolved[1:]
+                        log.info("%r isn't in the library - fetching it from Scryfall", info["name"])
+                        stream_worker.fetch(kind="named", name=info["name"], set=info.get("set"), face=info.get("face"),
+                                            target=target, when=when, hold=hold)
                     else:
                         show_card(*resolved[1:])
                 except ValueError as exc:

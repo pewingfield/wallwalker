@@ -9,8 +9,10 @@
 # What it does:
 #   1. Finds Python 3 (offers to install it with winget if missing)
 #   2. pip installs requirements.txt + requirements-host.txt
-#   3. Creates/repairs host_config.json, pointed at your wallpaper folder
-#   4. Optionally renders the wallpaper set if that folder is empty
+#   3. Creates/repairs host_config.json, pointed at your wallpaper folder -
+#      or sets up lightweight streaming (no library: a small cache of cards
+#      fetched from Scryfall as needed - good for laptops / small drives)
+#   4. Full library only: optionally renders it if the folder is empty
 #   5. Removes the legacy Wallpaper Engine server task, if registered
 #   6. Registers the weekly refresh task and the at-logon host task
 #   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
@@ -19,6 +21,8 @@
 #
 # Options:
 #   -WallpaperDir <path>   Skip the folder prompt
+#   -Lightweight           Streaming mode: no pre-rendered library (see above)
+#   -Full                  Full library mode (switches back from streaming)
 #   -SkipRender            Never offer to run mtg_wallpapers.py
 #   -NoStart               Don't launch the host at the end
 #   -SkipOpenRGB           Don't offer the OpenRGB setup
@@ -27,6 +31,8 @@
 
 param(
     [string]$WallpaperDir,
+    [switch]$Lightweight,
+    [switch]$Full,
     [switch]$SkipRender,
     [switch]$NoStart,
     [switch]$SkipOpenRGB,
@@ -151,61 +157,103 @@ if (Test-Path $configPath) {
 }
 if (-not $cfg) { $cfg = Get-Content $examplePath -Raw | ConvertFrom-Json }
 
-# Default: whatever's already configured, else the renderer's own default.
-$defaultRoot = if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_DIR } else { "C:\MTGWallpapers" }
-$defaultDir = if ($cfg.wallpaper_dir) { $cfg.wallpaper_dir } else { Join-Path $defaultRoot "wallpapers" }
-
-if (-not $WallpaperDir) {
-    $ans = Read-Host "  Wallpaper image folder [$defaultDir]"
-    $WallpaperDir = if ($ans) { $ans.Trim('"') } else { $defaultDir }
+function Save-Config {
+    # ConvertTo-Json escapes backslashes properly - the exact thing a
+    # hand-edited Windows path gets wrong. Written without a BOM.
+    [IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 5), $utf8NoBom)
 }
-# Resolve against PowerShell's current folder ([IO.Path]::GetFullPath would
-# use .NET's working directory, which PowerShell doesn't keep in sync).
-$WallpaperDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WallpaperDir)
+function Set-Cfg($name, $value) { $cfg | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
 
-# Pointing at the output root (C:\MTGWallpapers) instead of its
-# wallpapers\ subfolder is an easy slip - the host doesn't search
-# subfolders, so it would find nothing.
-$sub = Join-Path $WallpaperDir "wallpapers"
-if ((Split-Path $WallpaperDir -Leaf) -ne "wallpapers" -and (Test-Path -LiteralPath $sub)) {
-    Write-Host "  That folder has a 'wallpapers' subfolder - using $sub"
-    $WallpaperDir = $sub
-}
-
-# The renderer (mtg_wallpapers.py) writes to %MTG_WALLPAPER_DIR%\wallpapers,
-# so keep it pointed at the same place the host reads from, or the weekly
-# refresh would fill a folder nobody's looking at.
-if ((Split-Path $WallpaperDir -Leaf) -eq "wallpapers") {
-    $root = Split-Path $WallpaperDir -Parent
-    if ($root -ne "C:\MTGWallpapers" -or $env:MTG_WALLPAPER_DIR) {
+function Use-Streaming {
+    # Keep everything (cache + the fonts the renderer downloads) under the
+    # user's local app data unless MTG_WALLPAPER_DIR already says otherwise.
+    if (-not $env:MTG_WALLPAPER_DIR) {
+        $root = Join-Path $env:LOCALAPPDATA "MTGWallpapers"
         [Environment]::SetEnvironmentVariable("MTG_WALLPAPER_DIR", $root, "User")
         $env:MTG_WALLPAPER_DIR = $root
-        Write-Host "  Set MTG_WALLPAPER_DIR=$root (so the weekly refresh renders into the same folder)"
     }
+    Set-Cfg "library_mode" "stream"
+    if (-not $cfg.stream_cache_dir) { Set-Cfg "stream_cache_dir" (Join-Path $env:MTG_WALLPAPER_DIR "stream-cache") }
+    Save-Config
+    Write-Host "  Lightweight streaming: cards are fetched from Scryfall as needed into"
+    Write-Host "  $($cfg.stream_cache_dir) (capped at $(if ($cfg.stream_cache_mb) { $cfg.stream_cache_mb } else { 300 }) MB). No weekly render."
+    $script:streaming = $true
+}
+
+$streaming = $false
+if ($Lightweight -or ($cfg.library_mode -eq "stream" -and -not $Full)) {
+    Use-Streaming
 } else {
-    Write-Host "  Note: that folder isn't named 'wallpapers', so the weekly refresh (which renders into" -ForegroundColor Yellow
-    Write-Host "  %MTG_WALLPAPER_DIR%\wallpapers) won't update it. Fine if you manage this folder yourself." -ForegroundColor Yellow
-}
+    Set-Cfg "library_mode" "local"
 
-$cfg | Add-Member -NotePropertyName wallpaper_dir -NotePropertyValue $WallpaperDir -Force
-# ConvertTo-Json escapes the backslashes properly - the exact thing a
-# hand-edited Windows path gets wrong. Written without a BOM.
-[IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 5), $utf8NoBom)
-Write-Host "  wallpaper_dir = $WallpaperDir"
+    # Default: whatever's already configured, else the renderer's own default.
+    $defaultRoot = if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_DIR } else { "C:\MTGWallpapers" }
+    $defaultDir = if ($cfg.wallpaper_dir) { $cfg.wallpaper_dir } else { Join-Path $defaultRoot "wallpapers" }
 
-# --- 4. Render if empty -----------------------------------------------------
-$imageCount = 0
-if (Test-Path $WallpaperDir) {
-    $imageCount = @(Get-ChildItem -LiteralPath $WallpaperDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(jpe?g|png)$' }).Count
-}
-Write-Host "  Found $imageCount image(s) there"
-if ($imageCount -eq 0 -and -not $SkipRender) {
-    $ans = Read-Host "  Folder is empty. Render the wallpaper set now? This downloads Scryfall's bulk data and can take a long while [y/N]"
-    if ($ans -match "^[Yy]") {
-        Push-Location $here
-        try { & $python (Join-Path $here "mtg_wallpapers.py") } finally { Pop-Location }
+    if (-not $WallpaperDir) {
+        $ans = Read-Host "  Wallpaper image folder [$defaultDir]"
+        $WallpaperDir = if ($ans) { $ans.Trim('"') } else { $defaultDir }
+    }
+    # Resolve against PowerShell's current folder ([IO.Path]::GetFullPath would
+    # use .NET's working directory, which PowerShell doesn't keep in sync).
+    $WallpaperDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WallpaperDir)
+
+    # Pointing at the output root (C:\MTGWallpapers) instead of its
+    # wallpapers\ subfolder is an easy slip - the host doesn't search
+    # subfolders, so it would find nothing.
+    $sub = Join-Path $WallpaperDir "wallpapers"
+    if ((Split-Path $WallpaperDir -Leaf) -ne "wallpapers" -and (Test-Path -LiteralPath $sub)) {
+        Write-Host "  That folder has a 'wallpapers' subfolder - using $sub"
+        $WallpaperDir = $sub
+    }
+
+    $imageCount = 0
+    if (Test-Path $WallpaperDir) {
+        $imageCount = @(Get-ChildItem -LiteralPath $WallpaperDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(jpe?g|png)$' }).Count
+    }
+    Write-Host "  Found $imageCount image(s) in $WallpaperDir"
+
+    $choice = "F"
+    if ($imageCount -eq 0 -and -not $Full) {
+        Write-Host ""
+        Write-Host "  That folder is empty. Two ways to go:"
+        Write-Host "    [L] Lightweight - stream cards from Scryfall as needed (~300 MB cache, nothing to render)"
+        Write-Host "    [F] Full library - render every card art up front (tens of GB, several hours, weekly refresh)"
+        $ans = Read-Host "  Choose [L/f]"
+        $choice = if ($ans -match "^[Ff]") { "F" } else { "L" }
+    }
+
+    if ($choice -eq "L") {
+        Use-Streaming
     } else {
-        Write-Host "  Skipped - the weekly refresh task will fill it, or run update.bat yourself."
+        # The renderer (mtg_wallpapers.py) writes to %MTG_WALLPAPER_DIR%\wallpapers,
+        # so keep it pointed at the same place the host reads from, or the weekly
+        # refresh would fill a folder nobody's looking at.
+        if ((Split-Path $WallpaperDir -Leaf) -eq "wallpapers") {
+            $root = Split-Path $WallpaperDir -Parent
+            if ($root -ne "C:\MTGWallpapers" -or $env:MTG_WALLPAPER_DIR) {
+                [Environment]::SetEnvironmentVariable("MTG_WALLPAPER_DIR", $root, "User")
+                $env:MTG_WALLPAPER_DIR = $root
+                Write-Host "  Set MTG_WALLPAPER_DIR=$root (so the weekly refresh renders into the same folder)"
+            }
+        } else {
+            Write-Host "  Note: that folder isn't named 'wallpapers', so the weekly refresh (which renders into" -ForegroundColor Yellow
+            Write-Host "  %MTG_WALLPAPER_DIR%\wallpapers) won't update it. Fine if you manage this folder yourself." -ForegroundColor Yellow
+        }
+        Set-Cfg "wallpaper_dir" $WallpaperDir
+        Save-Config
+        Write-Host "  wallpaper_dir = $WallpaperDir"
+
+        # --- 4. Render if empty ---
+        if ($imageCount -eq 0 -and -not $SkipRender) {
+            $ans = Read-Host "  Render the full library now? Downloads Scryfall's bulk data; can take hours [y/N]"
+            if ($ans -match "^[Yy]") {
+                Push-Location $here
+                try { & $python (Join-Path $here "mtg_wallpapers.py") } finally { Pop-Location }
+            } else {
+                Write-Host "  Skipped - the weekly refresh task will fill it, or run update.bat yourself."
+            }
+        }
     }
 }
 
@@ -219,9 +267,13 @@ Step "Registering scheduled tasks"
 Stop-RunningHost
 # 6>$null: those scripts' own Write-Host hints (stream 6 in PS 5+) would
 # just repeat what this installer already handles.
-& (Join-Path $here "register-task.ps1") 6>$null | Out-Null
+if ($streaming) {
+    Remove-TaskIfPresent $updateTask   # streaming needs no weekly render
+} else {
+    & (Join-Path $here "register-task.ps1") 6>$null | Out-Null
+    Write-Host "  $updateTask - weekly refresh, Sundays 3am"
+}
 & (Join-Path $here "register-host-task.ps1") 6>$null | Out-Null
-Write-Host "  $updateTask - weekly refresh, Sundays 3am"
 Write-Host "  $hostTask - starts the slideshow + tray icon at logon"
 
 # --- 7. Start Menu shortcut -------------------------------------------------

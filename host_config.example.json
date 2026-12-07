@@ -1,5 +1,9 @@
 {
+  "library_mode": "local",
   "wallpaper_dir": null,
+  "stream_cache_dir": null,
+  "stream_cache_mb": 300,
+  "stream_query": "",
   "interval_seconds": 60,
   "transition_seconds": 1.5,
   "transition_fps": 30,

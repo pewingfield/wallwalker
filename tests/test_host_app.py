@@ -676,7 +676,9 @@ def test_resolve_request_variants_and_errors(tmp_path):
     assert host_app.resolve_request({"card": "Delver of Secrets", "face": 2}, lib, 2)[1].name == BACK
     assert host_app.resolve_request({"file": "Shock [M19-156] aaaa0004.jpg"}, lib, 2)[2] == "all"
     assert host_app.resolve_request({"action": "resume"}, lib, 2) == ("resume",)
-    for bad, msg in [({"card": "Nope"}, "no card matching"), ({"file": "x.jpg"}, "no file named"),
+    assert host_app.resolve_request({"card": "Nope", "set": "ABC", "monitor": 1}, lib, 2) == \
+        ("fetch", {"name": "Nope", "set": "ABC", "face": None}, 0, "now", False)   # not local: fetch it
+    for bad, msg in [({"file": "x.jpg"}, "no file named"),
                      ({"card": "Shock", "monitor": 3}, "monitor must be"), ({"card": "Shock", "face": 2}, "has 1 face"),
                      ({"card": "Shock", "when": "later"}, "when must be"), ({}, "needs 'card' or 'file'"),
                      ({"action": "dance"}, "unknown action")]:
@@ -877,3 +879,86 @@ def test_extension_has_permission_for_every_port():
     manifest = json.loads((Path(host_app.__file__).parent / "browser-extension" / "manifest.json").read_text())
     for port in host_app.DEFAULTS["scryfall_ports"]:
         assert f"http://127.0.0.1:{port}/*" in manifest["host_permissions"]
+
+
+
+# --- streaming mode -------------------------------------------------------
+
+def test_wallpaper_dir_in_stream_mode(tmp_path):
+    cfg = {**host_app.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path / "cache"),
+           "wallpaper_dir": str(tmp_path / "lib")}
+    assert host_app.wallpaper_dir(cfg) == tmp_path / "cache"
+    assert host_app.wallpaper_dir({**cfg, "library_mode": "local"}) == tmp_path / "lib"
+
+
+class _FakeFetcher:
+    def __init__(self, cache_dir, target_size=None, max_mb=300, query=""):
+        self.cache_dir, self.target_size, self.query = Path(cache_dir), target_size, query
+        self.n, self.fail, self.evicted_with = 0, False, []
+
+    def count(self):
+        return self.n
+
+    def fetch_random(self):
+        if self.fail:
+            raise OSError("offline")
+        self.n += 1
+        return [self.cache_dir / f"Card{self.n} [S-{self.n}] {self.n:08x}.jpg"]
+
+    def evict(self, protect=()):
+        self.evicted_with.append(list(protect))
+        return 0
+
+    def fetch_printing(self, set_code, number):
+        return [self.cache_dir / f"X [{set_code}-{number}] face1 00000001.jpg",
+                self.cache_dir / f"Y [{set_code}-{number}] face2 00000001.jpg"]
+
+    def fetch_named(self, name, set_code=None):
+        if name == "Nope":
+            return []
+        return [self.cache_dir / f"{name} [ZZZ-1] 00000002.jpg"]
+
+
+def _worker(tmp_path, cfg_extra=None):
+    cfg = {**host_app.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path), **(cfg_extra or {})}
+    posted = []
+    mons = [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True},
+            {"left": 1920, "top": 0, "width": 2560, "height": 1440, "primary": False}]
+    w = host_app.StreamWorker(lambda: cfg, mons, lambda: ["on-screen.jpg"], posted.append,
+                              fetcher_factory=_FakeFetcher)
+    return w, posted, cfg
+
+
+def test_stream_worker_renders_at_biggest_monitor_and_builds_cache_fast(tmp_path):
+    w, posted, _ = _worker(tmp_path)
+    assert w.fetcher().target_size == (2560, 1440)
+    assert w._top_up() == 0.2                     # cache below the minimum: keep going quickly
+    assert posted == [("skip",)]                  # first cards in an empty cache fill the screens
+    assert w.fetcher().evicted_with == [["on-screen.jpg"]]   # what's on screen is never evicted
+    while w._top_up() == 0.2:
+        pass
+    assert w.fetcher().count() >= 24
+    assert w._top_up() == 60.0                    # then one batch per rotation interval
+
+
+def test_stream_worker_backs_off_when_offline(tmp_path):
+    w, posted, _ = _worker(tmp_path)
+    w.fetcher().fail = True
+    assert w._top_up() == 60.0 and posted == []
+
+
+def test_stream_worker_on_demand_fetches(tmp_path):
+    w, posted, _ = _worker(tmp_path)
+    w._on_demand({"kind": "printing", "set": "ISD", "number": "51", "tag": "scryfall"})
+    kind, job, paths = posted[-1]
+    assert kind == "show_fetched" and len(paths) == 2 and job["tag"] == "scryfall"
+    w._on_demand({"kind": "named", "name": "Nope"})
+    assert posted[-1][0] == "fetch_failed"
+
+
+def test_stream_worker_rebuilds_fetcher_when_settings_change(tmp_path):
+    w, _, cfg = _worker(tmp_path)
+    first = w.fetcher()
+    assert w.fetcher() is first
+    cfg["stream_query"] = "t:dragon"
+    assert w.fetcher() is not first and w.fetcher().query == "t:dragon"

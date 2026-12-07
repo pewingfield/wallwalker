@@ -62,7 +62,7 @@ THREADS = 8
 REQUEST_DELAY_MS = 60
 
 # Scryfall asks for a descriptive User-Agent.
-USER_AGENT = "MTGWallpaperDownloader/1.0 (+personal use)"
+USER_AGENT = "mtg-wallpapers/1.0 (+https://github.com/pewingfield/mtg-wallpapers)"
 
 HEADERS = {
     "User-Agent": USER_AGENT,
@@ -1183,8 +1183,10 @@ def render_to_canvas(art, target_size, fill_style):
     return bg
 
 
-def process_image_bytes(content, *, rotate_if_portrait, name, artist, set_code=None, rarity=None, manual_rotation_degrees=0, mana_cost=None):
-    """Apply rotation, canvas render, and overlay; return JPEG bytes."""
+def process_image_bytes(content, *, rotate_if_portrait, name, artist, set_code=None, rarity=None, manual_rotation_degrees=0, mana_cost=None, target_size=None):
+    """Apply rotation, canvas render, and overlay; return JPEG bytes.
+    target_size overrides TARGET_RESOLUTION (streaming mode renders at the
+    monitor's own size rather than a fixed 4K canvas)."""
     if not HAS_PIL:
         return content
     try:
@@ -1197,7 +1199,7 @@ def process_image_bytes(content, *, rotate_if_portrait, name, artist, set_code=N
         elif rotate_if_portrait and img.height > img.width:
             img = img.rotate(-90, expand=True)
         if RENDER_TO_CANVAS:
-            img = render_to_canvas(img, TARGET_RESOLUTION, FILL_STYLE)
+            img = render_to_canvas(img, tuple(target_size or TARGET_RESOLUTION), FILL_STYLE)
         if ADD_TEXT_OVERLAY:
             img = add_overlay(img, name, artist, set_code=set_code, rarity=rarity, mana_cost=mana_cost)
         buf = io.BytesIO()

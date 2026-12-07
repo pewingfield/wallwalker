@@ -27,6 +27,7 @@ works through - see Status below).
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
 | `host.bat` | Launches `host_app.py` headless via `pythonw` |
 | `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
+| `setup-openrgb.ps1` | Installs OpenRGB if needed and registers the elevated on-demand task the host starts it with |
 | `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
 | **Wallpaper Engine (legacy)** | |
 | `index.html` | The slideshow page: cross-fades images in a browser, samples dominant colors, pushes them to Wallpaper Engine's own LED plugin (not OpenRGB/Chroma - that integration is standalone-only so far) |
@@ -53,8 +54,8 @@ Double-click **`install.bat`**. It finds (or offers to install) Python,
 installs the packages, asks where your wallpaper images live and writes
 `host_config.json` for you, offers to render the set if that folder is
 empty, removes the legacy Wallpaper Engine server task, registers the
-weekly refresh + at-logon tasks, adds a Start Menu shortcut, and starts
-the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
+weekly refresh + at-logon tasks, adds a Start Menu shortcut, offers to set
+up OpenRGB, and starts the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
 shortcut (leaves wallpapers, config and packages alone).
 
 Once running, everything lives in the **tray icon** (the planeswalker
@@ -63,18 +64,31 @@ right-click for:
 
 | Menu item | What it does |
 | --- | --- |
+| *(status line)* | What each RGB backend is doing, e.g. `OpenRGB: 6 devices  \|  Razer: connected` |
 | RGB sync | Claims OpenRGB + Razer Chroma devices and drives them from the primary monitor's card; untick to hand them back to iCUE/L-Connect/Synapse. Saved to `host_config.json` |
 | Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color) |
 | Skip to next card | Advances every monitor now, even while paused |
+| Set up OpenRGB... | Shown until OpenRGB is set up - runs `setup-openrgb.ps1` |
 | Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
 | Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
 
-For RGB sync to reach hardware: [OpenRGB](https://openrgb.org/) running
-with its SDK server enabled (Settings -> SDK Server) for Corsair/Lian Li
-fans, RAM and controllers, and Razer Synapse 3 with Chroma Connect enabled
-for Razer devices. If iCUE or L-Connect are also running they may fight
-OpenRGB for the same Corsair/Lian Li hardware while RGB sync is on; closing
-them (or turning off their control of those devices) avoids flicker.
+RGB sync is off until you turn it on. It uses two backends:
+
+- **Razer** - through Synapse directly. Needs Synapse 3 running with
+  Chroma Connect enabled; nothing to install.
+- **Everything else** (Corsair, Lian Li, RAM, motherboard, case) - through
+  [OpenRGB](https://openrgb.org/). `setup-openrgb.ps1` (offered by the
+  installer, or *Set up OpenRGB...* in the tray) installs it with winget
+  if needed and registers an elevated, on-demand task for it - RAM and
+  motherboard lighting need administrator access, and the task means no
+  UAC prompt each time. The host starts OpenRGB only when RGB sync turns
+  on; with sync off it never runs, so iCUE / L-Connect keep full control.
+  Once started it stays in the tray until you close it. Anything that
+  doesn't show up in OpenRGB's own device list can't be synced.
+
+If a backend isn't reachable when you turn sync on, a tray notification
+says which and why. iCUE or L-Connect running alongside OpenRGB can fight
+it for the same hardware while sync is on; if lights flicker, close them.
 
 Editing `host_config.json` by hand: it's plain JSON, so a Windows path
 needs doubled backslashes (`"C:\\Users\\you\\wallpapers"`) or forward

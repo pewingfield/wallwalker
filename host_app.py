@@ -33,6 +33,7 @@ import queue
 import random
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -59,6 +60,7 @@ LOG_PATH = HERE / "host_app.log"
 QUIT_REQUEST_PATH = HERE / "host_app.quit"
 WINDOW_TITLE = "MTG Wallpaper Host"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+OPENRGB_TASK = "MTG Wallpapers OpenRGB"  # registered by setup-openrgb.ps1
 MONITOR_STAGGER_MS = 3000  # offset between monitors' rotations, so two full-screen crossfades never run at once
 
 DEFAULTS = {
@@ -288,10 +290,84 @@ def planeswalker_icon_image(size=64, light_background=False, font_files=None, su
     return img.resize((size, size), Image.LANCZOS)
 
 
+def rgb_status_text(state):
+    """A callable for the tray's (disabled) status line - pystray re-reads
+    it each time the menu opens."""
+    def text(item):
+        if not state["cfg"].get("rgb_override_enabled", False):
+            return "RGB sync is off"
+        st = state.get("rgb_status") or {}
+        return f"OpenRGB: {st.get('openrgb', '...')}  |  Razer: {st.get('razer', '...')}"
+    return text
+
+
+def _run_hidden(args):
+    return subprocess.run(args, capture_output=True, text=True,
+                          creationflags=0x08000000 if sys.platform == "win32" else 0)  # CREATE_NO_WINDOW
+
+
+def openrgb_task_exists():
+    if sys.platform != "win32":
+        return False
+    try:
+        return _run_hidden(["schtasks", "/query", "/tn", OPENRGB_TASK]).returncode == 0
+    except OSError:
+        return False
+
+
+def launch_openrgb():
+    """OpenRGBBackend's launcher: runs the elevated on-demand task from
+    setup-openrgb.ps1 (no UAC prompt - the task already holds the rights).
+    Returns False if it isn't set up."""
+    if not openrgb_task_exists():
+        return False
+    result = _run_hidden(["schtasks", "/run", "/tn", OPENRGB_TASK])
+    if result.returncode != 0:
+        log.warning("Couldn't start the %s task: %s", OPENRGB_TASK, (result.stderr or result.stdout).strip())
+        return False
+    log.info("Started OpenRGB via the %s task", OPENRGB_TASK)
+    return True
+
+
+def run_openrgb_setup(on_done):
+    """Opens setup-openrgb.ps1 in its own console (it prompts and asks for
+    UAC) and calls on_done from a watcher thread once it exits."""
+    script = HERE / "setup-openrgb.ps1"
+    proc = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                            creationflags=0x00000010 if sys.platform == "win32" else 0)  # CREATE_NEW_CONSOLE
+    threading.Thread(target=lambda: (proc.wait(), on_done()), daemon=True, name="openrgb_setup").start()
+
+
+def tray_icon_class():
+    """pystray's Windows backend builds the native menu once and caches it,
+    rebuilding only after a click - and a click here only queues the
+    change for the Tkinter thread, so that rebuild would capture the old
+    state (checkmarks one click behind, a status line that never updates).
+    Rebuilding on right-click, on the tray's own thread, right before the
+    menu is shown keeps it current without touching menus cross-thread.
+    Relies on pystray 0.19's private _on_notify/_update_menu (version
+    pinned in requirements-host.txt); falls back to stock otherwise."""
+    base = pystray.Icon
+    if sys.platform != "win32" or not (hasattr(base, "_on_notify") and hasattr(base, "_update_menu")):
+        return base
+
+    class FreshMenuIcon(base):
+        def _on_notify(self, wparam, lparam):
+            if lparam == 0x0205:  # WM_RBUTTONUP
+                try:
+                    self._update_menu()
+                except Exception:
+                    log.debug("Menu refresh failed", exc_info=True)
+            return super()._on_notify(wparam, lparam)
+
+    return FreshMenuIcon
+
+
 def build_tray_icon(state):
     """state is main()'s shared dict. The checked= callables read it fresh
     every time the menu opens; clicks only enqueue onto UI_ACTIONS."""
     menu = pystray.Menu(
+        pystray.MenuItem(rgb_status_text(state), lambda icon, item: None, enabled=False),
         pystray.MenuItem(
             "RGB sync",
             lambda icon, item: UI_ACTIONS.put(("toggle_rgb",)),
@@ -303,13 +379,18 @@ def build_tray_icon(state):
             checked=lambda item: state["paused"],
         ),
         pystray.MenuItem("Skip to next card", lambda icon, item: UI_ACTIONS.put(("skip",))),
+        pystray.MenuItem(
+            "Set up OpenRGB (fans, RAM, motherboard)...",
+            lambda icon, item: UI_ACTIONS.put(("setup_openrgb",)),
+            visible=lambda item: not state.get("openrgb_ready", True),
+        ),
         pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
         pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", lambda icon, item: (UI_ACTIONS.put(("quit",)), icon.stop())),
     )
     image = planeswalker_icon_image(64, light_background=taskbar_is_light())
-    return pystray.Icon("mtg_wallpapers", image, WINDOW_TITLE, menu)
+    return tray_icon_class()("mtg_wallpapers", image, WINDOW_TITLE, menu)
 
 
 def open_file(path):
@@ -338,8 +419,9 @@ class RgbWorker:
     thread would freeze the slideshow whenever a backend is slow or hung.
     Queued pushes are coalesced - only the newest color matters."""
 
-    def __init__(self, rgb):
+    def __init__(self, rgb, on_status=None):
         self.rgb = rgb
+        self.on_status = on_status  # called (on this worker thread) after every enable/disable
         self._queue = queue.Queue()
         self._thread = threading.Thread(target=self._run, daemon=True, name="rgb_worker")
         self._thread.start()
@@ -376,6 +458,8 @@ class RgbWorker:
             try:
                 if kind == "enable":
                     self.rgb.set_enabled(value)
+                    if self.on_status:
+                        self.on_status(self.rgb.status())
                 else:
                     self.rgb.push(value)
             except Exception:
@@ -850,14 +934,14 @@ def main():
         log.info("No %s - using built-in defaults (install.ps1 creates one).", CONFIG_PATH.name)
 
     cfg = read_config()
-    rgb = rgb_sync.RgbSync()
-    rgb_worker = RgbWorker(rgb)
+    rgb = rgb_sync.RgbSync(openrgb_launcher=launch_openrgb)
+    rgb_worker = RgbWorker(rgb, on_status=lambda st: UI_ACTIONS.put(("rgb_status", st)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
 
     monitors = list_monitors()
     log.info("Monitors: %s", monitors)
 
-    state = {"cfg": cfg, "paused": False}
+    state = {"cfg": cfg, "paused": False, "rgb_status": None, "openrgb_ready": openrgb_task_exists()}
     root = tk.Tk()
     root.withdraw()  # owns the event loop; never shown itself
     windows = [MonitorWindow(root, i, m, cfg, rgb_worker, state) for i, m in enumerate(monitors)]
@@ -928,8 +1012,37 @@ def main():
             open_config_file()
         elif name == "open_log":
             open_file(LOG_PATH)
+        elif name == "rgb_status":
+            state["rgb_status"] = action[1]
+            if state["cfg"].get("rgb_override_enabled", False):
+                problems = []
+                if action[1]["openrgb"] == rgb_sync.OpenRGBBackend.STATUS_NOT_SET_UP:
+                    problems.append("OpenRGB isn't set up, so fans/RAM/motherboard won't sync - "
+                                    "right-click this icon > Set up OpenRGB.")
+                elif not action[1]["openrgb"][:1].isdigit():
+                    problems.append(f"OpenRGB: {action[1]['openrgb']}.")
+                if action[1]["razer"] != "connected":
+                    problems.append(f"Razer: {action[1]['razer']} (needs Synapse with Chroma Connect).")
+                if problems:
+                    notify(" ".join(problems))
+        elif name == "setup_openrgb":
+            run_openrgb_setup(lambda: UI_ACTIONS.put(("openrgb_setup_done",)))
+        elif name == "openrgb_setup_done":
+            state["openrgb_ready"] = openrgb_task_exists()
+            log.info("OpenRGB setup finished (task present: %s)", state["openrgb_ready"])
+            if state["openrgb_ready"] and state["cfg"].get("rgb_override_enabled", False):
+                rgb_worker.set_enabled(False)  # re-claim, now with OpenRGB available
+                rgb_worker.set_enabled(True)
         elif name == "quit":
             shutdown()
+
+    def notify(message):
+        log.info("Notify: %s", message)
+        if tray["icon"] is not None:
+            try:
+                tray["icon"].notify(message, WINDOW_TITLE)
+            except Exception:
+                log.debug("Tray notification failed", exc_info=True)
 
     beats = {"n": 0}
 

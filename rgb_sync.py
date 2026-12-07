@@ -41,31 +41,83 @@ RAZER_CHROMA_BASE = "http://localhost:54235"
 
 
 class OpenRGBBackend:
-    """Talks to a running OpenRGB app's SDK server - enable it in OpenRGB
-    under Settings -> SDK Server, default port 6742. Controls every
-    device OpenRGB itself already detects, which in practice is where the
-    Corsair and Lian Li fan/RAM/case controllers live that Wallpaper
-    Engine's LED plugin wasn't reaching."""
+    """Talks to OpenRGB's SDK server (default port 6742) and controls every
+    device OpenRGB detects - in practice the Corsair / Lian Li fan, RAM and
+    case controllers Wallpaper Engine's LED plugin wasn't reaching.
 
-    def __init__(self, host="127.0.0.1", port=6742):
+    launcher: optional callable that tries to start OpenRGB (host_app
+    passes one that runs the "MTG Wallpapers OpenRGB" scheduled task from
+    setup-openrgb.ps1) and returns whether it launched anything. Used
+    only when nothing is listening yet.
+
+    status: a short human-readable state for the tray menu."""
+
+    STATUS_NOT_SET_UP = "not set up"
+
+    def __init__(self, host="127.0.0.1", port=6742, launcher=None, launch_timeout=30, detect_timeout=20):
         self.host = host
         self.port = port
+        self.launcher = launcher
+        self.launch_timeout = launch_timeout
+        self.detect_timeout = detect_timeout
         self.client = None
         self._saved_modes = {}
+        self.status = "off"
+
+    def _connect(self):
+        return OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
+
+    def _connect_or_launch(self):
+        try:
+            return self._connect()
+        except Exception as exc:
+            first_error = exc
+        if not self.launcher or not self.launcher():
+            self.status = self.STATUS_NOT_SET_UP
+            log.warning("OpenRGB isn't running (%s) and couldn't be started - run setup-openrgb.ps1 "
+                        "(tray: Set up OpenRGB...) for fan/RAM/motherboard sync", first_error)
+            return None
+        deadline = time.monotonic() + self.launch_timeout
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                return self._connect()
+            except Exception:
+                continue
+        self.status = "not responding"
+        log.warning("Started OpenRGB but its SDK server didn't answer within %ds", self.launch_timeout)
+        return None
+
+    def _wait_for_devices(self):
+        """OpenRGB's SDK server accepts connections before its device scan
+        finishes (the first scan after launch can take a while), so a
+        fresh connection can see zero or only some devices. Re-read the
+        list until it holds steady."""
+        deadline = time.monotonic() + self.detect_timeout
+        last, steady = -1, 0
+        while time.monotonic() < deadline:
+            try:
+                self.client.update()
+            except Exception as exc:
+                log.debug("OpenRGB update failed: %s", exc)
+                return
+            count = len(self.client.devices)
+            steady = steady + 1 if (count == last and count > 0) else 0
+            if steady >= 2:
+                return
+            last = count
+            time.sleep(1)
 
     def start(self):
         if not _HAS_OPENRGB:
+            self.status = "openrgb-python missing"
             log.warning("openrgb-python not installed - skipping OpenRGB backend "
                         "(pip install -r requirements-host.txt)")
             return False
-        try:
-            self.client = OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
-        except Exception as exc:
-            log.warning("Could not connect to OpenRGB SDK server at %s:%s (%s) - "
-                        "is OpenRGB running with the SDK server enabled?",
-                        self.host, self.port, exc)
-            self.client = None
+        self.client = self._connect_or_launch()
+        if self.client is None:
             return False
+        self._wait_for_devices()
 
         claimed = 0
         for device in self.client.devices:
@@ -87,6 +139,7 @@ class OpenRGBBackend:
                 log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
         log.info("OpenRGB: claimed %d of %d device(s): %s", claimed, len(self.client.devices),
                  ", ".join(d.name for d in self.client.devices if d.id in self._saved_modes))
+        self.status = f"{claimed} device{'s' if claimed != 1 else ''}"
         return claimed > 0
 
     def push(self, rgb):
@@ -117,6 +170,7 @@ class OpenRGBBackend:
             pass
         self.client = None
         self._saved_modes = {}
+        self.status = "off"
         log.info("OpenRGB: released devices")
 
 
@@ -150,6 +204,7 @@ class RazerChromaBackend:
         self.session_uri = None
         self._heartbeat_timer = None
         self._ready_at = 0.0
+        self.status = "off"
 
     @staticmethod
     def _request(url, payload, method="POST"):
@@ -166,11 +221,15 @@ class RazerChromaBackend:
             log.warning("Could not reach the Razer Chroma SDK service (%s) - "
                         "is Synapse 3 running with Chroma Connect enabled?", exc)
             self.session_uri = None
+            self.status = "Synapse not reachable"
             return False
         if self.session_uri:
             self._ready_at = time.monotonic() + self.SESSION_SETTLE_SECONDS
             self._start_heartbeat()
+            self.status = "connected"
             log.info("Razer Chroma: session opened at %s", self.session_uri)
+        else:
+            self.status = "Synapse refused the session"
         return bool(self.session_uri)
 
     def _start_heartbeat(self):
@@ -215,6 +274,7 @@ class RazerChromaBackend:
             except Exception:
                 pass
         self.session_uri = None
+        self.status = "off"
         log.info("Razer Chroma: session closed")
 
 
@@ -226,8 +286,8 @@ class RgbSync:
     back to False releases both cleanly, every time, even if only one
     backend was actually reachable."""
 
-    def __init__(self):
-        self.openrgb = OpenRGBBackend()
+    def __init__(self, openrgb_launcher=None):
+        self.openrgb = OpenRGBBackend(launcher=openrgb_launcher)
         self.razer = RazerChromaBackend()
         self.enabled = False
         self._lock = threading.Lock()
@@ -260,3 +320,8 @@ class RgbSync:
                     backend.push(rgb)
                 except Exception:
                     log.exception("%s backend failed to push a color", name)
+
+    def status(self):
+        """{"openrgb": str, "razer": str} for the tray menu - safe to call
+        from any thread (plain attribute reads)."""
+        return {"openrgb": getattr(self.openrgb, "status", "?"), "razer": getattr(self.razer, "status", "?")}

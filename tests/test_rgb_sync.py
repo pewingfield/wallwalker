@@ -73,12 +73,13 @@ class _Device:
         self.colors.append(color)
 
 
-def _openrgb_with(monkeypatch, devices):
-    client = types.SimpleNamespace(devices=devices, disconnect=lambda: None)
+def _openrgb_with(monkeypatch, devices, **kwargs):
+    client = types.SimpleNamespace(devices=devices, disconnect=lambda: None, update=lambda: None)
     monkeypatch.setattr(rgb_sync, "_HAS_OPENRGB", True)
     monkeypatch.setattr(rgb_sync, "OpenRGBClient", lambda **kw: client, raising=False)
     monkeypatch.setattr(rgb_sync, "RGBColor", lambda r, g, b: (r, g, b), raising=False)
-    return rgb_sync.OpenRGBBackend()
+    monkeypatch.setattr(rgb_sync.time, "sleep", lambda s: None)  # skip the device-scan settle waits
+    return rgb_sync.OpenRGBBackend(**kwargs)
 
 
 def test_openrgb_prefers_direct_falls_back_to_static_skips_neither(monkeypatch):
@@ -127,3 +128,58 @@ def test_razer_start_without_synapse_is_harmless(monkeypatch):
     assert backend.start() is False
     backend.push((1, 2, 3))  # no session: no-op
     backend.stop()
+
+
+def test_openrgb_status_reflects_claimed_devices(monkeypatch):
+    backend = _openrgb_with(monkeypatch, [_Device(0, "RAM", ["Direct"]), _Device(1, "Fans", ["Static"])])
+    backend.start()
+    assert backend.status == "2 devices"
+    backend.stop()
+    assert backend.status == "off"
+
+
+def test_openrgb_not_running_and_no_launcher(monkeypatch):
+    def refuse(**kw):
+        raise ConnectionRefusedError("nothing on 6742")
+
+    monkeypatch.setattr(rgb_sync, "_HAS_OPENRGB", True)
+    monkeypatch.setattr(rgb_sync, "OpenRGBClient", refuse, raising=False)
+    backend = rgb_sync.OpenRGBBackend(launcher=lambda: False)
+    assert backend.start() is False
+    assert backend.status == rgb_sync.OpenRGBBackend.STATUS_NOT_SET_UP
+
+
+def test_openrgb_launches_then_waits_for_server_and_device_scan(monkeypatch):
+    devices = []
+    attempts = {"n": 0}
+    client = types.SimpleNamespace(devices=devices, disconnect=lambda: None)
+    scans = iter([[], [_Device(0, "RAM", ["Direct"])], [_Device(0, "RAM", ["Direct"]), _Device(1, "Fans", ["Direct"])]])
+
+    def update():
+        try:
+            devices[:] = next(scans)
+        except StopIteration:
+            pass  # scan finished; list stays as-is
+
+    client.update = update
+
+    def connect(**kw):
+        attempts["n"] += 1
+        if attempts["n"] < 3:  # server not up yet for the first two tries
+            raise ConnectionRefusedError()
+        return client
+
+    launched = []
+    monkeypatch.setattr(rgb_sync, "_HAS_OPENRGB", True)
+    monkeypatch.setattr(rgb_sync, "OpenRGBClient", connect, raising=False)
+    monkeypatch.setattr(rgb_sync, "RGBColor", lambda r, g, b: (r, g, b), raising=False)
+    monkeypatch.setattr(rgb_sync.time, "sleep", lambda s: None)
+    backend = rgb_sync.OpenRGBBackend(launcher=lambda: launched.append(1) or True)
+    assert backend.start() is True
+    assert launched == [1]
+    assert backend.status == "2 devices"  # waited for the scan to finish, didn't grab the partial list
+
+
+def test_rgbsync_status():
+    s = rgb_sync.RgbSync()
+    assert s.status() == {"openrgb": "off", "razer": "off"}

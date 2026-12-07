@@ -6,4 +6,4 @@
 # (tkinter is in the Python standard library, and it already depends on
 # Pillow). install.ps1 installs both files for you.
 openrgb-python>=0.3.1   # RGB sync: Corsair/Lian Li/etc. via OpenRGB's SDK server
-pystray>=0.19           # tray icon + right-click menu
+pystray>=0.19,<0.20     # tray icon + menu; host_app.tray_icon_class relies on 0.19 internals

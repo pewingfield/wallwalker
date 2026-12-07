@@ -165,8 +165,13 @@ def test_planeswalker_icon_placeholder_when_font_missing(tmp_path, caplog):
 # --- tray menu wiring ---------------------------------------------------
 
 class _MenuItem:
-    def __init__(self, text, action, checked=None):
+    def __init__(self, text, action, checked=None, enabled=True, visible=True):
         self.text, self.action, self.checked = text, action, checked or (lambda item: None)
+        self.enabled, self.visible = enabled, visible
+
+    @property
+    def label(self):
+        return self.text(self) if callable(self.text) else self.text
 
     def __call__(self, icon):
         self.action(icon, self)
@@ -204,25 +209,48 @@ def _drain():
     return out
 
 
+def _state(**extra):
+    return {"cfg": dict(host_app.DEFAULTS), "paused": False, "rgb_status": None, "openrgb_ready": True, **extra}
+
+
+def _items(icon):
+    return [i for i in icon.menu if i is not _Menu.SEPARATOR]
+
+
 def test_tray_menu_items_and_checked_state(fake_pystray):
-    state = {"cfg": dict(host_app.DEFAULTS), "paused": False}
-    icon = host_app.build_tray_icon(state)
-    items = [i for i in icon.menu if i is not _Menu.SEPARATOR]
-    assert [i.text for i in items] == ["RGB sync", "Pause rotation", "Skip to next card",
-                                       "Open config file", "Open log file", "Quit"]
-    assert items[0].checked(None) is False and items[1].checked(None) is False
+    state = _state()
+    items = _items(host_app.build_tray_icon(state))
+    assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Skip to next card",
+                                        "Set up OpenRGB (fans, RAM, motherboard)...",
+                                        "Open config file", "Open log file", "Quit"]
+    status, rgb, pause = items[0], items[1], items[2]
+    assert status.enabled is False
+    assert rgb.checked(None) is False and pause.checked(None) is False
     state["cfg"]["rgb_override_enabled"] = True
     state["paused"] = True
-    assert items[0].checked(None) is True and items[1].checked(None) is True
+    assert rgb.checked(None) is True and pause.checked(None) is True
+
+
+def test_tray_status_line_and_setup_visibility(fake_pystray):
+    state = _state(openrgb_ready=False)
+    items = _items(host_app.build_tray_icon(state))
+    status, setup = items[0], items[4]
+    assert setup.visible(None) is True
+    state["openrgb_ready"] = True
+    assert setup.visible(None) is False
+    state["cfg"]["rgb_override_enabled"] = True
+    assert status.label == "OpenRGB: ...  |  Razer: ..."
+    state["rgb_status"] = {"openrgb": "5 devices", "razer": "connected"}
+    assert status.label == "OpenRGB: 5 devices  |  Razer: connected"
 
 
 def test_tray_clicks_only_enqueue(fake_pystray):
-    icon = host_app.build_tray_icon({"cfg": dict(host_app.DEFAULTS), "paused": False})
-    items = [i for i in icon.menu if i is not _Menu.SEPARATOR]
-    for item in items:
-        item(icon)
-    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("skip",), ("open_config",),
-                        ("open_log",), ("quit",)]
+    icon = host_app.build_tray_icon(_state())
+    for item in _items(icon):
+        if item.enabled:
+            item(icon)
+    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("skip",), ("setup_openrgb",),
+                        ("open_config",), ("open_log",), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
 
 
@@ -274,6 +302,19 @@ def test_rgb_worker_survives_backend_exception():
     assert ("enable", True) in rgb.calls
 
 
+def test_rgb_worker_reports_status_after_enable():
+    class WithStatus(_RecordingRgb):
+        def status(self):
+            return {"openrgb": "2 devices", "razer": "connected"}
+
+    seen = []
+    worker = host_app.RgbWorker(WithStatus(), on_status=seen.append)
+    worker.set_enabled(True)
+    worker.push((1, 1, 1))
+    worker.close()
+    assert seen == [{"openrgb": "2 devices", "razer": "connected"}]
+
+
 def test_rgb_worker_never_blocks_the_caller():
     rgb = _RecordingRgb(delay=0.5)
     worker = host_app.RgbWorker(rgb)
@@ -290,3 +331,33 @@ def test_non_windows_stubs():
     assert host_app.list_monitors()[0]["primary"] is True
     assert host_app.acquire_single_instance() is True
     assert host_app.taskbar_is_light() is False
+
+
+def test_tray_menu_rebuilds_on_right_click_before_showing(monkeypatch):
+    calls = []
+
+    class Base:
+        def __init__(self, *args):
+            pass
+
+        def _update_menu(self):
+            calls.append("rebuild")
+
+        def _on_notify(self, wparam, lparam):
+            calls.append(("show", lparam))
+
+    monkeypatch.setattr(host_app, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
+    monkeypatch.setattr(host_app.sys, "platform", "win32")
+    icon = host_app.tray_icon_class()()
+    icon._on_notify(0, 0x0205)  # right-click: rebuild first, then pystray shows it
+    icon._on_notify(0, 0x0202)  # left-click: no rebuild
+    assert calls == ["rebuild", ("show", 0x0205), ("show", 0x0202)]
+
+
+def test_tray_icon_class_falls_back_without_pystray_internals(monkeypatch):
+    class Base:
+        pass
+
+    monkeypatch.setattr(host_app, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
+    monkeypatch.setattr(host_app.sys, "platform", "win32")
+    assert host_app.tray_icon_class() is Base

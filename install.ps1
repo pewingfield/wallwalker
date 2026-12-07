@@ -14,12 +14,14 @@
 #   5. Removes the legacy Wallpaper Engine server task, if registered
 #   6. Registers the weekly refresh task and the at-logon host task
 #   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
-#   8. Starts the host
+#   8. Offers to set up OpenRGB (fans/RAM/motherboard RGB) - setup-openrgb.ps1
+#   9. Starts the host
 #
 # Options:
 #   -WallpaperDir <path>   Skip the folder prompt
 #   -SkipRender            Never offer to run mtg_wallpapers.py
 #   -NoStart               Don't launch the host at the end
+#   -SkipOpenRGB           Don't offer the OpenRGB setup
 #   -Uninstall             Stop the host, remove both tasks and the shortcut
 #                          (leaves your wallpapers, config and Python packages)
 
@@ -27,6 +29,7 @@ param(
     [string]$WallpaperDir,
     [switch]$SkipRender,
     [switch]$NoStart,
+    [switch]$SkipOpenRGB,
     [switch]$Uninstall
 )
 
@@ -79,6 +82,9 @@ if ($Uninstall) {
     Stop-RunningHost
     Remove-TaskIfPresent $hostTask
     Remove-TaskIfPresent $updateTask
+    # Registered elevated by setup-openrgb.ps1, so removing it may need admin.
+    try { Remove-TaskIfPresent "MTG Wallpapers OpenRGB" }
+    catch { Write-Host "  Couldn't remove the 'MTG Wallpapers OpenRGB' task without admin - remove it in Task Scheduler (OpenRGB itself is left installed)." -ForegroundColor Yellow }
     if (Test-Path $shortcutPath) { Remove-Item $shortcutPath; Write-Host "  Removed Start Menu shortcut" }
     Write-Host ""
     Write-Host "Done. Wallpapers, host_config.json and installed Python packages were left in place."
@@ -237,7 +243,20 @@ if (Test-Path $iconPath) { $lnk.IconLocation = $iconPath }
 $lnk.Save()
 Write-Host "  $shortcutPath"
 
-# --- 8. Start ---------------------------------------------------------------
+# --- 8. OpenRGB -------------------------------------------------------------
+if (-not $SkipOpenRGB -and -not (Get-ScheduledTask -TaskName "MTG Wallpapers OpenRGB" -ErrorAction SilentlyContinue)) {
+    Step "OpenRGB (fans, RAM, motherboard lighting)"
+    Write-Host "  RGB sync drives Razer gear through Synapse directly; everything else (Corsair, Lian Li,"
+    Write-Host "  RAM, motherboard) goes through OpenRGB. It only runs while RGB sync is on."
+    $ans = Read-Host "  Set up OpenRGB now? Installs it if needed; one UAC prompt [Y/n]"
+    if ($ans -eq "" -or $ans -match "^[Yy]") {
+        & (Join-Path $here "setup-openrgb.ps1")
+    } else {
+        Write-Host "  Skipped - the tray menu has 'Set up OpenRGB...' whenever you want it."
+    }
+}
+
+# --- 9. Start ---------------------------------------------------------------
 if (-not $NoStart) {
     Step "Starting the host"
     Start-ScheduledTask -TaskName $hostTask

@@ -22,11 +22,12 @@ works through - see Status below).
 | `update.bat` | Runs `mtg_wallpapers.py`; what the weekly scheduled task runs, either path |
 | `register-task.ps1` | Registers the weekly Scheduled Task that runs `update.bat`, either path |
 | **Standalone host (recommended)** | |
-| `host_app.py` | Standalone host: picks images straight off disk, cross-fades them in a plain Tkinter window pinned behind the desktop icons on Windows, samples their dominant colors, and pushes those straight to `rgb_sync.py` - no browser, no webview, no HTTP server |
+| `install.bat` / `install.ps1` | One-shot installer (and `-Uninstall`) - see Setup |
+| `host_app.py` | Standalone host: one borderless window per monitor pinned behind the desktop icons, each cross-fading its own card straight off disk; the primary monitor's dominant color goes to `rgb_sync.py`; tray icon with a right-click menu - no browser, no webview, no HTTP server |
 | `rgb_sync.py` | OpenRGB (Corsair/Lian Li fans, RAM, case controllers) + Razer Chroma SDK integration, behind one ON/OFF toggle - see its docstring for the ownership model |
 | `host.bat` | Launches `host_app.py` headless via `pythonw` |
 | `register-host-task.ps1` | Registers the at-logon Scheduled Task that runs `host.bat` - the only task this path needs |
-| `host_config.example.json` | Copy to `host_config.json` to configure the standalone host (interval, shuffle, RGB toggle, etc.) |
+| `host_config.example.json` | Template for `host_config.json` (interval, shuffle, RGB toggle, etc.) - the installer creates the real one |
 | **Wallpaper Engine (legacy)** | |
 | `index.html` | The slideshow page: cross-fades images in a browser, samples dominant colors, pushes them to Wallpaper Engine's own LED plugin (not OpenRGB/Chroma - that integration is standalone-only so far) |
 | `serve_wallpapers.py` | Tiny loopback-only HTTP server (port 8765) that serves the rendered wallpaper folder to `index.html` |
@@ -37,41 +38,59 @@ works through - see Status below).
 | `tools/uncertain_rotations_needing_visual_check.py` | Historical record of the rotation cases the audit tool couldn't call automatically |
 | `tools/rotation_audit_log.csv` | Full per-card score log from the last audit run |
 
-`update.bat`, `serve_wallpapers.bat`/`.py`, `host_app.py`/`.bat`, and all
-three `register-*.ps1` scripts resolve each other by relative path
+`update.bat`, `serve_wallpapers.bat`/`.py`, `host_app.py`/`.bat`,
+`install.ps1`/`.bat`, and all three `register-*.ps1` scripts resolve each other by relative path
 (`%~dp0`/`$PSScriptRoot`), so they - and `mtg_wallpapers.py` - need to stay
 in the same flat folder; that's why they're at repo root rather than split
 into a `scripts/` folder.
 
 ## Setup
 
-1. `pip install -r requirements.txt` (plus `-r requirements-host.txt` if
-   you're using the standalone host)
-2. Run `python mtg_wallpapers.py` once to download Scryfall's bulk data and
-   render the wallpaper set. Output goes to `%MTG_WALLPAPER_DIR%\wallpapers`
-   (defaults to `C:\MTGWallpapers` on Windows if that env var isn't set).
-3. Register `register-task.ps1` (weekly refresh) either way.
-4. Pick one:
-   - **Standalone (recommended):** copy `host_config.example.json` to
-     `host_config.json`, edit it, then register `register-host-task.ps1` -
-     one task, nothing else to install. To get the RGB toggle actually
-     driving hardware: have [OpenRGB](https://openrgb.org/) running with
-     its SDK server enabled (Settings -> SDK Server) for Corsair/Lian Li
-     devices, and Razer Synapse 3 running with Chroma Connect enabled for
-     Razer devices - then set `"rgb_override_enabled": true` in
-     `host_config.json`. A Windows path in `wallpaper_dir` needs its
-     backslashes doubled (`"C:\\Users\\you\\wallpapers"`) or swapped for
-     forward slashes (`"C:/Users/you/wallpapers"`) since this is a plain
-     JSON file - a single-backslash path is invalid JSON and gets logged
-     as a parse warning, silently falling back to defaults instead.
-     One window opens per monitor, each cycling its own card; only the
-     monitor Windows has set as primary drives the RGB sync.
-   - **Wallpaper Engine (legacy):** serve the output folder over loopback
-     HTTP (`serve_wallpapers.bat`, registered via
-     `register-serve-task.ps1`), then add `index.html` as a WE wallpaper.
+### Standalone (recommended)
 
-Settings live as plain constants in the "Configuration" section near the top
-of `mtg_wallpapers.py` (canvas size, fill style, etc.) - edit them directly.
+Double-click **`install.bat`**. It finds (or offers to install) Python,
+installs the packages, asks where your wallpaper images live and writes
+`host_config.json` for you, offers to render the set if that folder is
+empty, removes the legacy Wallpaper Engine server task, registers the
+weekly refresh + at-logon tasks, adds a Start Menu shortcut, and starts
+the host. Safe to re-run. `install.bat -Uninstall` removes the tasks and
+shortcut (leaves wallpapers, config and packages alone).
+
+Once running, everything lives in the **tray icon** (gold diamond, may be
+in the `^` overflow) - right-click for:
+
+| Menu item | What it does |
+| --- | --- |
+| RGB sync | Claims OpenRGB + Razer Chroma devices and drives them from the primary monitor's card; untick to hand them back to iCUE/L-Connect/Synapse. Saved to `host_config.json` |
+| Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color) |
+| Skip to next card | Advances every monitor now |
+| Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
+| Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
+
+For RGB sync to reach hardware: [OpenRGB](https://openrgb.org/) running
+with its SDK server enabled (Settings -> SDK Server) for Corsair/Lian Li
+fans, RAM and controllers, and Razer Synapse 3 with Chroma Connect enabled
+for Razer devices.
+
+Editing `host_config.json` by hand: it's plain JSON, so a Windows path
+needs doubled backslashes (`"C:\\Users\\you\\wallpapers"`) or forward
+slashes (`"C:/Users/you/wallpapers"`). An invalid file is logged (with the
+offending line) and the host falls back to defaults. Changes are picked up
+within ~5 seconds, no restart needed.
+
+### Wallpaper Engine (legacy)
+
+1. `pip install -r requirements.txt`, then `python mtg_wallpapers.py` once
+   to render the set into `%MTG_WALLPAPER_DIR%\wallpapers` (default
+   `C:\MTGWallpapers`), and register `register-task.ps1` for the weekly
+   refresh.
+2. Serve the output folder over loopback HTTP (`serve_wallpapers.bat`,
+   registered via `register-serve-task.ps1`), then add `index.html` as a
+   WE wallpaper.
+
+Renderer settings live as plain constants in the "Configuration" section
+near the top of `mtg_wallpapers.py` (canvas size, fill style, etc.) - edit
+them directly.
 
 ## Status
 
@@ -87,6 +106,8 @@ Rough state - mid-refactor, three phases:
    nor Synapse installed, so the actual device calls are unverified.
    The Wallpaper Engine path is unchanged and still only has WE's own
    (partial) LED plugin - this integration doesn't reach that path.
+
+Since then: a tray applet and installer (above).
 
 First real-hardware run (two monitors) surfaced two more bugs, now fixed:
 `host_app.py` opens one window per physical monitor (geometry read from

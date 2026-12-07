@@ -1,0 +1,223 @@
+# MTG Wallpapers - one-shot installer for the standalone host (no
+# Wallpaper Engine). Safe to re-run: every step checks before it acts.
+#
+# Easiest: double-click install.bat (it runs this with -ExecutionPolicy
+# Bypass so Windows' default script policy doesn't block it). Or, from
+# PowerShell in this folder:
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1
+#
+# What it does:
+#   1. Finds Python 3 (offers to install it with winget if missing)
+#   2. pip installs requirements.txt + requirements-host.txt
+#   3. Creates/repairs host_config.json, pointed at your wallpaper folder
+#   4. Optionally renders the wallpaper set if that folder is empty
+#   5. Removes the legacy Wallpaper Engine server task, if registered
+#   6. Registers the weekly refresh task and the at-logon host task
+#   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
+#   8. Starts the host
+#
+# Options:
+#   -WallpaperDir <path>   Skip the folder prompt
+#   -SkipRender            Never offer to run mtg_wallpapers.py
+#   -NoStart               Don't launch the host at the end
+#   -Uninstall             Stop the host, remove both tasks and the shortcut
+#                          (leaves your wallpapers, config and Python packages)
+
+param(
+    [string]$WallpaperDir,
+    [switch]$SkipRender,
+    [switch]$NoStart,
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$hostTask = "MTG Wallpaper Host"
+$updateTask = "MTG Wallpaper Update"
+$legacyTask = "MTG Wallpaper Server"
+$shortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "MTG Wallpapers.lnk"
+$configPath = Join-Path $here "host_config.json"
+$examplePath = Join-Path $here "host_config.example.json"
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+
+function Step($msg) { Write-Host ""; Write-Host "==> $msg" -ForegroundColor Cyan }
+
+function Stop-RunningHost {
+    $procs = Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" |
+        Where-Object { $_.CommandLine -like "*host_app.py*" }
+    foreach ($p in $procs) {
+        Write-Host "  Stopping running host (PID $($p.ProcessId)) - use the tray's Quit next time so RGB devices get released cleanly."
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-TaskIfPresent($name) {
+    if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+        Write-Host "  Removed scheduled task: $name"
+    }
+}
+
+if ($Uninstall) {
+    Step "Uninstalling"
+    Stop-RunningHost
+    Remove-TaskIfPresent $hostTask
+    Remove-TaskIfPresent $updateTask
+    if (Test-Path $shortcutPath) { Remove-Item $shortcutPath; Write-Host "  Removed Start Menu shortcut" }
+    Write-Host ""
+    Write-Host "Done. Wallpapers, host_config.json and installed Python packages were left in place."
+    exit 0
+}
+
+# --- 1. Python --------------------------------------------------------------
+Step "Finding Python 3"
+
+function Find-Python {
+    foreach ($exe in @("py", "python")) {
+        if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { continue }
+        # 'py' is the Windows launcher and needs -3; plain 'python' may be the
+        # Microsoft Store stub, which the version check below filters out.
+        $extra = @()
+        if ($exe -eq "py") { $extra = @("-3") }
+        try {
+            $out = & $exe @extra -c "import sys; print(sys.executable); print('%d.%d' % sys.version_info[:2])" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $out.Count -ge 2) {
+                $ver = [version]$out[1]
+                if ($ver -ge [version]"3.9") { return $out[0].Trim() }
+            }
+        } catch { }
+    }
+    return $null
+}
+
+$python = Find-Python
+if (-not $python) {
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        $ans = Read-Host "  Python 3.9+ not found. Install Python 3.12 with winget now? [Y/n]"
+        if ($ans -eq "" -or $ans -match "^[Yy]") {
+            winget install --id Python.Python.3.12 -e --accept-source-agreements --accept-package-agreements
+            $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+            $python = Find-Python
+        }
+    }
+    if (-not $python) {
+        Write-Error "Python 3.9+ is required. Install it from https://www.python.org/downloads/ (tick 'Add to PATH'), then re-run this installer."
+        exit 1
+    }
+}
+$pythonw = Join-Path (Split-Path $python) "pythonw.exe"
+if (-not (Test-Path $pythonw)) { $pythonw = $python }
+Write-Host "  Using $python"
+
+# --- 2. Dependencies --------------------------------------------------------
+Step "Installing Python packages"
+& $python -m pip install --disable-pip-version-check --upgrade -r (Join-Path $here "requirements.txt") -r (Join-Path $here "requirements-host.txt")
+if ($LASTEXITCODE -ne 0) { Write-Error "pip install failed - see the output above."; exit 1 }
+
+# --- 3. Config + wallpaper folder ------------------------------------------
+Step "Configuring host_config.json"
+
+$cfg = $null
+if (Test-Path $configPath) {
+    try {
+        $cfg = Get-Content $configPath -Raw | ConvertFrom-Json
+    } catch {
+        $backup = "$configPath.bak"
+        Copy-Item $configPath $backup -Force
+        Write-Host "  Existing host_config.json isn't valid JSON - backed it up to host_config.json.bak and starting fresh." -ForegroundColor Yellow
+    }
+}
+if (-not $cfg) { $cfg = Get-Content $examplePath -Raw | ConvertFrom-Json }
+
+# Default: whatever's already configured, else the renderer's own default.
+$defaultRoot = if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_DIR } else { "C:\MTGWallpapers" }
+$defaultDir = if ($cfg.wallpaper_dir) { $cfg.wallpaper_dir } else { Join-Path $defaultRoot "wallpapers" }
+
+if (-not $WallpaperDir) {
+    $ans = Read-Host "  Wallpaper image folder [$defaultDir]"
+    $WallpaperDir = if ($ans) { $ans.Trim('"') } else { $defaultDir }
+}
+$WallpaperDir = [IO.Path]::GetFullPath($WallpaperDir)
+
+# The renderer (mtg_wallpapers.py) writes to %MTG_WALLPAPER_DIR%\wallpapers,
+# so keep it pointed at the same place the host reads from, or the weekly
+# refresh would fill a folder nobody's looking at.
+if ((Split-Path $WallpaperDir -Leaf) -eq "wallpapers") {
+    $root = Split-Path $WallpaperDir -Parent
+    if ($root -ne "C:\MTGWallpapers" -or $env:MTG_WALLPAPER_DIR) {
+        [Environment]::SetEnvironmentVariable("MTG_WALLPAPER_DIR", $root, "User")
+        $env:MTG_WALLPAPER_DIR = $root
+        Write-Host "  Set MTG_WALLPAPER_DIR=$root (so the weekly refresh renders into the same folder)"
+    }
+} else {
+    Write-Host "  Note: that folder isn't named 'wallpapers', so the weekly refresh (which renders into" -ForegroundColor Yellow
+    Write-Host "  %MTG_WALLPAPER_DIR%\wallpapers) won't update it. Fine if you manage this folder yourself." -ForegroundColor Yellow
+}
+
+$cfg | Add-Member -NotePropertyName wallpaper_dir -NotePropertyValue $WallpaperDir -Force
+# ConvertTo-Json escapes the backslashes properly - the exact thing a
+# hand-edited Windows path gets wrong. Written without a BOM.
+[IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 5), $utf8NoBom)
+Write-Host "  wallpaper_dir = $WallpaperDir"
+
+# --- 4. Render if empty -----------------------------------------------------
+$imageCount = 0
+if (Test-Path $WallpaperDir) {
+    $imageCount = @(Get-ChildItem -LiteralPath $WallpaperDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(jpe?g|png)$' }).Count
+}
+Write-Host "  Found $imageCount image(s) there"
+if ($imageCount -eq 0 -and -not $SkipRender) {
+    $ans = Read-Host "  Folder is empty. Render the wallpaper set now? This downloads Scryfall's bulk data and can take a long while [y/N]"
+    if ($ans -match "^[Yy]") {
+        Push-Location $here
+        try { & $python (Join-Path $here "mtg_wallpapers.py") } finally { Pop-Location }
+    } else {
+        Write-Host "  Skipped - the weekly refresh task will fill it, or run update.bat yourself."
+    }
+}
+
+# --- 5. Legacy Wallpaper Engine task ----------------------------------------
+Step "Cleaning up the legacy Wallpaper Engine setup"
+Remove-TaskIfPresent $legacyTask
+Write-Host "  (If Wallpaper Engine itself is still installed, unsubscribe the MTG wallpaper or quit WE so it doesn't fight this for the desktop.)"
+
+# --- 6. Scheduled tasks -----------------------------------------------------
+Step "Registering scheduled tasks"
+Stop-RunningHost
+# 6>$null: those scripts' own Write-Host hints (stream 6 in PS 5+) would
+# just repeat what this installer already handles.
+& (Join-Path $here "register-task.ps1") 6>$null | Out-Null
+& (Join-Path $here "register-host-task.ps1") 6>$null | Out-Null
+Write-Host "  $updateTask - weekly refresh, Sundays 3am"
+Write-Host "  $hostTask - starts the slideshow + tray icon at logon"
+
+# --- 7. Start Menu shortcut -------------------------------------------------
+Step "Adding Start Menu shortcut"
+$iconPath = Join-Path $here "mtg_wallpapers.ico"
+Push-Location $here
+try {
+    & $python -c "import host_app; host_app.planeswalker_icon_image(256).save(r'$iconPath', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+} finally { Pop-Location }
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut($shortcutPath)
+$lnk.TargetPath = $pythonw
+$lnk.Arguments = "`"$(Join-Path $here 'host_app.py')`""
+$lnk.WorkingDirectory = $here
+$lnk.Description = "MTG card-art wallpaper slideshow + RGB sync"
+if (Test-Path $iconPath) { $lnk.IconLocation = $iconPath }
+$lnk.Save()
+Write-Host "  $shortcutPath"
+
+# --- 8. Start ---------------------------------------------------------------
+if (-not $NoStart) {
+    Step "Starting the host"
+    Start-ScheduledTask -TaskName $hostTask
+    Write-Host "  Look for the gold diamond icon in the system tray (it may be in the ^ overflow area)."
+}
+
+Write-Host ""
+Write-Host "Done." -ForegroundColor Green
+Write-Host "  Right-click the tray icon for RGB sync, pause, skip, config, logs and Quit."
+Write-Host "  RGB sync needs OpenRGB running with its SDK server on (Settings -> SDK Server) for"
+Write-Host "  Corsair/Lian Li, and Synapse 3 with Chroma Connect on for Razer."
+Write-Host "  To uninstall: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall"

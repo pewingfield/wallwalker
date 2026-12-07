@@ -1,10 +1,12 @@
 # Registers a Windows Scheduled Task that auto-starts the standalone
-# wallpaper host (host_app.py) at every login. This replaces BOTH the old
-# Wallpaper Engine wallpaper subscription and the separate
-# "MTG Wallpaper Server" task registered by register-serve-task.ps1 -
-# host_app.py starts the HTTP server itself in the same process.
+# wallpaper host (host_app.py: slideshow on every monitor + tray icon +
+# RGB sync) at every login. This replaces BOTH the old Wallpaper Engine
+# wallpaper subscription and the separate "MTG Wallpaper Server" task
+# registered by register-serve-task.ps1 - host_app.py reads images
+# straight off disk, no HTTP server needed.
 #
-# Run this once in PowerShell, in the folder that holds host.bat. If
+# install.ps1 runs this for you. To run it by hand: once, in PowerShell,
+# in the folder that holds host.bat. If
 # you're migrating off Wallpaper Engine: unsubscribe/remove the WE
 # wallpaper first, and unregister the old server task:
 #   Unregister-ScheduledTask -TaskName "MTG Wallpaper Server" -Confirm:$false
@@ -51,7 +53,7 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Settings $settings `
     -Principal $principal `
-    -Description "Runs the standalone MTG wallpaper host (slideshow + HTTP server), no Wallpaper Engine required."
+    -Description "Runs the standalone MTG wallpaper host (per-monitor slideshow, tray icon, RGB sync), no Wallpaper Engine required."
 
 Write-Host ""
 Write-Host "Registered scheduled task: $taskName"
@@ -61,5 +63,5 @@ Write-Host ""
 Write-Host "Start it now (no need to log out):"
 Write-Host "  Start-ScheduledTask -TaskName '$taskName'"
 Write-Host ""
-Write-Host "If you had the old server task registered, remove it so you don't run two servers:"
+Write-Host "If you had the old Wallpaper Engine server task registered, it's no longer needed:"
 Write-Host "  Unregister-ScheduledTask -TaskName 'MTG Wallpaper Server' -Confirm:`$false"

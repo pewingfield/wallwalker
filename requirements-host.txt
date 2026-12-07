@@ -4,5 +4,6 @@
 #
 # host_app.py's slideshow itself needs nothing beyond requirements.txt
 # (tkinter is in the Python standard library, and it already depends on
-# Pillow) - this file is just the RGB sync backend.
-openrgb-python>=0.3.1
+# Pillow). install.ps1 installs both files for you.
+openrgb-python>=0.3.1   # RGB sync: Corsair/Lian Li/etc. via OpenRGB's SDK server
+pystray>=0.19           # tray icon + right-click menu

@@ -1,0 +1,11 @@
+{
+  "server_url": "http://127.0.0.1:8765/",
+  "interval_seconds": 60,
+  "transition_seconds": 1.5,
+  "shuffle": true,
+  "show_debug_swatches": false,
+  "icue_enable": true,
+  "icue_brightnessdecrease": 0,
+  "led_mode": "bands",
+  "led_saturationboost": 1.4
+}

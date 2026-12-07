@@ -1,0 +1,8 @@
+# Only needed for host_app.py (the standalone desktop host, phase 2 of the
+# Wallpaper-Engine decoupling). mtg_wallpapers.py and serve_wallpapers.py
+# don't need any of this - see requirements.txt for those.
+pywebview>=5.0
+
+# pywebview's Windows backends (edgechromium/mshtml) both need these.
+pywin32>=306; sys_platform == "win32"
+pythonnet>=3.0; sys_platform == "win32"

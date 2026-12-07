@@ -428,54 +428,78 @@ html, body {
         startManifestRefresh();
     }
 
-    // ---- WE integration -----------------------------------------------------
+    // ---- Settings application (shared by both config sources below) -------
+    // WE's properties.json wraps each value as {value: ...}; the standalone
+    // host's host_config.json is just flat key/value. `wrapped` picks which
+    // shape to read.
+
+    function applySettings(properties, wrapped) {
+        const val = (p) => (wrapped ? p.value : p);
+        let intervalChanged = false;
+        let serverChanged = false;
+
+        if (properties.server_url !== undefined) {
+            const v = val(properties.server_url);
+            if (v !== config.serverUrl) { config.serverUrl = v; serverChanged = true; }
+        }
+        if (properties.interval_seconds !== undefined) {
+            config.intervalSec = val(properties.interval_seconds);
+            intervalChanged = true;
+        }
+        if (properties.transition_seconds !== undefined) {
+            config.transitionSec = val(properties.transition_seconds);
+        }
+        if (properties.shuffle !== undefined) {
+            config.shuffle = !!val(properties.shuffle);
+        }
+        if (properties.show_debug_swatches !== undefined) {
+            config.showDebugSwatches = !!val(properties.show_debug_swatches);
+            if (!config.showDebugSwatches) swatchEl.classList.remove('show');
+        }
+        if (properties.force_reload !== undefined) {
+            config.forceReload = !!val(properties.force_reload);
+        }
+        if (properties.icue_enable !== undefined) {
+            config.icueEnabled = !!val(properties.icue_enable);
+        }
+        if (properties.icue_brightnessdecrease !== undefined) {
+            config.icueBrightnessDecrease = val(properties.icue_brightnessdecrease);
+        }
+        if (properties.led_mode !== undefined) {
+            config.ledMode = val(properties.led_mode);
+        }
+        if (properties.led_saturationboost !== undefined) {
+            config.ledSaturationBoost = val(properties.led_saturationboost);
+        }
+
+        if (serverChanged) bootstrap();
+        if (intervalChanged) startRotation();
+    }
+
+    // ---- WE integration (kept for back-compat; harmless when not running
+    // inside Wallpaper Engine - WE just never calls it) ----------------------
 
     window.wallpaperPropertyListener = {
         applyUserProperties: function (properties) {
-            let intervalChanged = false;
-            let serverChanged = false;
-
-            if (properties.server_url && properties.server_url.value !== config.serverUrl) {
-                config.serverUrl = properties.server_url.value;
-                serverChanged = true;
-            }
-            if (properties.interval_seconds) {
-                config.intervalSec = properties.interval_seconds.value;
-                intervalChanged = true;
-            }
-            if (properties.transition_seconds) {
-                config.transitionSec = properties.transition_seconds.value;
-            }
-            if (properties.shuffle) {
-                config.shuffle = !!properties.shuffle.value;
-            }
-            if (properties.show_debug_swatches) {
-                config.showDebugSwatches = !!properties.show_debug_swatches.value;
-                if (!config.showDebugSwatches) swatchEl.classList.remove('show');
-            }
-            if (properties.force_reload) {
-                config.forceReload = !!properties.force_reload.value;
-            }
-            if (properties.icue_enable) {
-                config.icueEnabled = !!properties.icue_enable.value;
-            }
-            if (properties.icue_brightnessdecrease) {
-                config.icueBrightnessDecrease = properties.icue_brightnessdecrease.value;
-            }
-            if (properties.led_mode) {
-                config.ledMode = properties.led_mode.value;
-            }
-            if (properties.led_saturationboost) {
-                config.ledSaturationBoost = properties.led_saturationboost.value;
-            }
-
-            if (serverChanged) bootstrap();
-            if (intervalChanged) startRotation();
+            applySettings(properties, true);
         },
     };
 
+    // ---- Standalone host integration ---------------------------------------
+    // host_app.py doesn't inject anything into the page - instead this just
+    // fetches a plain JSON file sitting next to index.html. Missing/404 is
+    // fine (e.g. still running under WE) and left silent; a real parse
+    // error is logged since that means someone's config is broken.
+
+    function loadHostConfig() {
+        return fetch('host_config.json?t=' + Date.now())
+            .then((r) => (r.ok ? r.json() : null))
+            .then((cfg) => { if (cfg) applySettings(cfg, false); })
+            .catch((e) => console.warn('[host-config] skipping (not present or unreadable):', e));
+    }
+
     setStatus('Loading...');
-    bootstrap();
+    loadHostConfig().then(bootstrap);
 })();
 </script>
 </body>

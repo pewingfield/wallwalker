@@ -69,6 +69,7 @@ DEFAULTS = {
     "shuffle": True,
     "rgb_override_enabled": False,
     "led_saturationboost": 1.4,
+    "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
 }
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
@@ -437,6 +438,25 @@ def _user32():
     u.SetParent.restype = w.HWND
     u.GetParent.argtypes = [w.HWND]
     u.GetParent.restype = w.HWND
+    u.GetAncestor.argtypes = [w.HWND, w.UINT]
+    u.GetAncestor.restype = w.HWND
+    u.GetWindow.argtypes = [w.HWND, w.UINT]
+    u.GetWindow.restype = w.HWND
+    u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    u.GetClassNameW.restype = ctypes.c_int
+    u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
+    u.GetWindowRect.restype = w.BOOL
+    u.IsWindowVisible.argtypes = [w.HWND]
+    u.IsWindowVisible.restype = w.BOOL
+    # 64-bit Python needs the *Ptr variants; 32-bit user32 only exports the plain ones.
+    u.GetLong = getattr(u, "GetWindowLongPtrW", None) or u.GetWindowLongW
+    u.SetLong = getattr(u, "SetWindowLongPtrW", None) or u.SetWindowLongW
+    u.GetLong.argtypes = [w.HWND, ctypes.c_int]
+    u.GetLong.restype = ctypes.c_ssize_t
+    u.SetLong.argtypes = [w.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    u.SetLong.restype = ctypes.c_ssize_t
+    u.SetLayeredWindowAttributes.argtypes = [w.HWND, w.COLORREF, w.BYTE, w.DWORD]
+    u.SetLayeredWindowAttributes.restype = w.BOOL
     u.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
     u.SetWindowPos.restype = w.BOOL
     u.ScreenToClient.argtypes = [w.HWND, ctypes.POINTER(w.POINT)]
@@ -536,60 +556,138 @@ def find_desktop_host(attempts=10, delay_seconds=0.3):
     return None, None
 
 
-def pin_window(hwnd, host, layout, monitor):
-    """Reparents hwnd into host, positioned over its monitor. Positions
-    are converted to the host's client coordinates with ScreenToClient
-    rather than assumed (its origin is the virtual desktop's top-left,
-    which is negative when a monitor sits left of/above the primary).
-    Returns True only if the reparent verifiably took."""
+GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_CHILD, WS_POPUP, WS_EX_LAYERED = 0x40000000, 0x80000000, 0x00080000
+HWND_TOP, HWND_BOTTOM = 0, 1
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_FRAMECHANGED = 0x1, 0x2, 0x10, 0x40, 0x20
+GA_PARENT = 1
+PIN_STRATEGIES = ("auto", "workerw", "progman", "none")
+
+
+def _class_name(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    _user32().GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def describe_desktop():
+    """One log line per child of Progman, top of the z-order first, with
+    each one's own children - the facts needed to tell why pinning did or
+    didn't work on a given Windows build, without a debugger."""
     from ctypes import wintypes as w
 
     user32 = _user32()
-    HWND_BOTTOM = w.HWND(1)
-    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x1, 0x2, 0x10, 0x40
+    progman = user32.FindWindowW("Progman", None)
+    if not progman:
+        return ["no Progman window"]
 
-    if layout == "24h2":
-        # Keep the wallpaper layer beneath the icon layer among Progman's
-        # children, so our windows can't end up drawing over the icons.
-        user32.SetWindowPos(host, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+    def info(hwnd):
+        r = w.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        return (f"{_class_name(hwnd)} hwnd={hwnd:#x} visible={bool(user32.IsWindowVisible(hwnd))} "
+                f"rect=({r.left},{r.top},{r.right},{r.bottom}) style={user32.GetLong(hwnd, GWL_STYLE) & 0xFFFFFFFF:#010x} "
+                f"exstyle={user32.GetLong(hwnd, GWL_EXSTYLE) & 0xFFFFFFFF:#010x}")
 
-    user32.SetParent(hwnd, host)
+    GW_HWNDNEXT, GW_CHILD = 2, 5
+    lines = ["Progman " + info(progman)]
+    child = user32.GetWindow(progman, GW_CHILD)
+    while child:
+        lines.append("  child: " + info(child))
+        grandchild = user32.GetWindow(child, GW_CHILD)
+        while grandchild:
+            lines.append("    child: " + info(grandchild))
+            grandchild = user32.GetWindow(grandchild, GW_HWNDNEXT)
+        child = user32.GetWindow(child, GW_HWNDNEXT)
+    return lines
+
+
+def pin_window(hwnd, parent, monitor, insert_after=HWND_TOP, layered=False):
+    """Makes hwnd a real child of parent (WS_CHILD instead of Tk's WS_POPUP -
+    SetParent's documented requirement, and what makes the parent check
+    below meaningful), positions it over its monitor in parent-client
+    coordinates, and optionally makes it layered. Layered matters on
+    Windows 11 24H2+: Progman there composites its children without a
+    redirection bitmap, and the confirmed-working 24H2 recipes all make
+    the wallpaper window layered. Returns whether the parent took."""
+    from ctypes import wintypes as w
+
+    user32 = _user32()
+    style = user32.GetLong(hwnd, GWL_STYLE)
+    user32.SetLong(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_CHILD)
+    user32.SetParent(hwnd, parent)
+    if layered:
+        user32.SetLong(hwnd, GWL_EXSTYLE, user32.GetLong(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED)
+        user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)  # LWA_ALPHA, fully opaque
     pt = w.POINT(monitor["left"], monitor["top"])
-    user32.ScreenToClient(host, ctypes.byref(pt))
-    user32.SetWindowPos(hwnd, HWND_BOTTOM, pt.x, pt.y, monitor["width"], monitor["height"],
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW)
-    return user32.GetParent(hwnd) == host
+    user32.ScreenToClient(parent, ctypes.byref(pt))
+    user32.SetWindowPos(hwnd, w.HWND(insert_after), pt.x, pt.y, monitor["width"], monitor["height"],
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED)
+    # GetAncestor(GA_PARENT), not GetParent: for a popup-style window
+    # GetParent returns the *owner*, which made the previous check report
+    # failure even when the reparent had worked.
+    return user32.GetAncestor(hwnd, GA_PARENT) == parent
 
 
 def send_to_bottom(hwnd, monitor):
-    """Fallback when pinning fails: behind every other window instead of
-    on top of everything. Desktop icons get covered, but apps and the
-    taskbar stay usable - the opposite of the first failure mode."""
+    """Last resort: a plain top-level window behind every other window.
+    Covers the desktop icons, but never the taskbar or apps."""
     from ctypes import wintypes as w
 
-    _user32().SetWindowPos(hwnd, w.HWND(1), monitor["left"], monitor["top"], monitor["width"],
-                           monitor["height"], 0x10 | 0x40)
+    user32 = _user32()
+    style = user32.GetLong(hwnd, GWL_STYLE)
+    user32.SetLong(hwnd, GWL_STYLE, (style & ~WS_CHILD) | WS_POPUP)
+    user32.SetParent(hwnd, None)
+    user32.SetWindowPos(hwnd, w.HWND(HWND_BOTTOM), monitor["left"], monitor["top"], monitor["width"],
+                        monitor["height"], SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED)
 
 
-def pin_all(windows):
+def pin_all(windows, strategy="auto"):
+    """strategy (host_config.json "pin_strategy"):
+      auto    - workerw on the classic layout and on 24H2+
+      workerw - child of the WorkerW wallpaper layer
+      progman - 24H2+ only: child of Progman itself, z-ordered directly
+                beneath the icon layer (SHELLDLL_DefView)
+      none    - don't pin; plain windows behind everything else
+    Re-runs live when the setting changes, so alternatives can be tried
+    without restarting."""
     if sys.platform != "win32":
         log.info("Not on Windows - skipping desktop pinning.")
         return
+    if strategy not in PIN_STRATEGIES:
+        log.warning("Unknown pin_strategy %r - using auto", strategy)
+        strategy = "auto"
+    user32 = _user32()
     build = sys.getwindowsversion().build
-    host, layout = find_desktop_host()
+    host, layout = (None, None) if strategy == "none" else find_desktop_host()
+    log.info("Pinning: strategy=%s, layout=%s, Windows build %d", strategy, layout, build)
+    for line in describe_desktop():
+        log.info("  desktop: %s", line)
+
+    parent, insert_after, layered = None, HWND_TOP, False
     if host:
-        log.info("Desktop wallpaper layer found (%s layout, Windows build %d)", layout, build)
-    else:
-        log.warning("No desktop wallpaper layer found (Windows build %d) - falling back to keeping "
-                    "the slideshow behind all other windows. Desktop icons will be hidden.", build)
+        layered = layout == "24h2"
+        if strategy == "progman" and layout == "24h2":
+            parent = user32.FindWindowW("Progman", None)
+            defview = user32.FindWindowExW(parent, None, "SHELLDLL_DefView", None)
+            insert_after = defview or HWND_BOTTOM
+        else:
+            parent = host
+            if layout == "24h2":
+                # Keep the wallpaper layer beneath the icons among Progman's children.
+                user32.SetWindowPos(host, ctypes.c_void_p(HWND_BOTTOM), 0, 0, 0, 0,
+                                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+
     for win in windows:
         hwnd = win.hwnd()
-        if host and pin_window(hwnd, host, layout, win.monitor):
-            log.info("Pinned window %d behind the desktop icons", win.index)
-            continue
-        if host:
-            log.warning("Reparenting window %d failed - keeping it behind other windows instead", win.index)
-        send_to_bottom(hwnd, win.monitor)
+        if parent and pin_window(hwnd, parent, win.monitor, insert_after, layered):
+            log.info("Window %d pinned into %s (layered=%s)", win.index, _class_name(parent), layered)
+        else:
+            if parent:
+                log.warning("Window %d: reparent into %s didn't take - falling back to behind-everything",
+                            win.index, _class_name(parent))
+            send_to_bottom(hwnd, win.monitor)
+    for line in describe_desktop():
+        log.info("  desktop after: %s", line)
 
 
 def acquire_single_instance():
@@ -711,6 +809,7 @@ class MonitorWindow:
             try:
                 img = self._load(path)
                 self._crossfade_to(img)
+                log.info("Monitor %d: %s", self.index, path.name)
                 if self.is_primary:
                     colors = dominant_colors(img)
                     if colors:
@@ -800,6 +899,8 @@ def main():
     signal.signal(signal.SIGTERM, lambda signum, frame: shutdown())
 
     def apply_cfg(new_cfg):
+        if new_cfg.get("pin_strategy", "auto") != state["cfg"].get("pin_strategy", "auto"):
+            pin_all(windows, new_cfg.get("pin_strategy", "auto"))
         state["cfg"] = new_cfg
         for w in windows:
             w.cfg = new_cfg
@@ -861,7 +962,7 @@ def main():
 
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))
-    root.after(300, lambda: pin_all(windows))
+    root.after(300, lambda: pin_all(windows, cfg.get("pin_strategy", "auto")))
     for w in windows:
         w.win.after(500 + w.index * MONITOR_STAGGER_MS, w.tick)
     threading.Thread(target=watch_config, args=(lambda c: UI_ACTIONS.put(("reload", c)),),

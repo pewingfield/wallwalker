@@ -220,7 +220,8 @@ def _items(icon):
 def test_tray_menu_items_and_checked_state(fake_pystray):
     state = _state()
     items = _items(host_app.build_tray_icon(state))
-    assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Skip to next card",
+    assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
+                                        "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "Open config file", "Open log file", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -229,12 +230,15 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     state["cfg"]["rgb_override_enabled"] = True
     state["paused"] = True
     assert rgb.checked(None) is True and pause.checked(None) is True
+    state["paused"] = False
+    state["held"] = lambda: True     # a manual hold also shows as paused
+    assert pause.checked(None) is True
 
 
 def test_tray_status_line_and_setup_visibility(fake_pystray):
     state = _state(openrgb_ready=False)
     items = _items(host_app.build_tray_icon(state))
-    status, setup = items[0], items[4]
+    status, setup = items[0], items[5]
     assert setup.visible(None) is True
     state["openrgb_ready"] = True
     assert setup.visible(None) is False
@@ -249,7 +253,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
     for item in _items(icon):
         if item.enabled:
             item(icon)
-    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("skip",), ("setup_openrgb",),
+    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("skip",), ("setup_openrgb",),
                         ("open_config",), ("open_log",), ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
 
@@ -627,3 +631,131 @@ def test_crossfade_finishes_on_time_on_a_slow_machine(monkeypatch):
     assert shown[-1] is b
     assert 1.5 <= now["t"] - began <= 1.5 + 0.2          # on schedule, not 45 x 75ms = 3.4s
     assert len(alphas) < 30 and alphas == sorted(alphas)  # fewer frames, monotonic progress
+
+
+# --- showing specific cards ----------------------------------------------
+
+LIB = [FRONT, BACK,
+       "Lightning Bolt [M10-146] aaaa0001.jpg", "Lightning Bolt [2X2-117] aaaa0002.jpg",
+       "Lightning Helix [RAV-213] aaaa0003.jpg", "Shock [M19-156] aaaa0004.jpg"]
+
+
+def _lib(tmp_path):
+    lib = host_app.Library()
+    lib.refresh(_library_dir(tmp_path, LIB))
+    return lib
+
+
+def test_search_ranks_exact_then_prefix_and_lists_dfc_once(tmp_path):
+    lib = _lib(tmp_path)
+    labels = [e[0] for e in lib.search("lightning")]
+    assert labels[:2] == ["Lightning Bolt (2X2-117)", "Lightning Bolt (M10-146)"] or labels[0].startswith("Lightning")
+    assert [e[0] for e in lib.search("lightning bolt")][0].startswith("Lightning Bolt")
+    dfc = [e[0] for e in lib.entries() if "//" in e[0]]
+    assert dfc == ["Delver of Secrets // Insectile Aberration (ISD-51)"]
+    assert [e[0] for e in lib.search("insectile")] == dfc  # findable by its back face too
+
+
+def test_find_card_exact_set_back_face_and_partial(tmp_path):
+    lib = _lib(tmp_path)
+    assert lib.find_card("Lightning Bolt").name.startswith("Lightning Bolt")
+    assert lib.find_card("lightning bolt", set_code="M10").name == "Lightning Bolt [M10-146] aaaa0001.jpg"
+    assert lib.find_card("Insectile Aberration").name == BACK            # the face asked for
+    assert lib.find_card("Delver of Secrets // Insectile Aberration").name == FRONT
+    assert lib.find_card("helix").name.startswith("Lightning Helix")     # partial
+    assert lib.find_card("Nonexistent Card") is None
+
+
+def test_resolve_request_variants_and_errors(tmp_path):
+    lib = _lib(tmp_path)
+    kind, path, target, when, hold = host_app.resolve_request(
+        {"card": "Delver of Secrets", "monitor": 2, "when": "next", "hold": True}, lib, 2)
+    assert (kind, path.name, target, when, hold) == ("show", FRONT, 1, "next", True)
+    assert host_app.resolve_request({"card": "Delver of Secrets", "face": 2}, lib, 2)[1].name == BACK
+    assert host_app.resolve_request({"file": "Shock [M19-156] aaaa0004.jpg"}, lib, 2)[2] == "all"
+    assert host_app.resolve_request({"action": "resume"}, lib, 2) == ("resume",)
+    for bad, msg in [({"card": "Nope"}, "no card matching"), ({"file": "x.jpg"}, "no file named"),
+                     ({"card": "Shock", "monitor": 3}, "monitor must be"), ({"card": "Shock", "face": 2}, "has 1 face"),
+                     ({"card": "Shock", "when": "later"}, "when must be"), ({}, "needs 'card' or 'file'"),
+                     ({"action": "dance"}, "unknown action")]:
+        with pytest.raises(ValueError, match=msg):
+            host_app.resolve_request(bad, lib, 2)
+
+
+def test_display_all_spreads_dfc_and_copies_single_card(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, LIB)
+    rot.library.refresh(tmp_path)
+    placed = rot.display(tmp_path / BACK, "all")                 # even asking via the back face
+    assert placed == {0: FRONT, 1: BACK}
+    assert wins[0].shown[-1] == FRONT and wins[1].shown[-1] == BACK
+    rot.display(tmp_path / "Shock [M19-156] aaaa0004.jpg", "all")
+    assert wins[0].shown[-1] == wins[1].shown[-1] == "Shock [M19-156] aaaa0004.jpg"
+
+
+def test_display_one_monitor_now_resets_timer_next_queues(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, LIB)
+    rot.start()
+    sched.run()                                                   # t=0 first cycle
+    sched.now = 30_000
+    rot.display(tmp_path / BACK, target=1)                        # monitor 2 gets exactly the back face
+    assert wins[1].shown[-1] == BACK
+    assert min(t for t, _ in sched.timers.values()) == 90_000     # a full interval from "now"
+    rot.display(tmp_path / "Shock [M19-156] aaaa0004.jpg", target=0, when="next")
+    shown_before = list(wins[0].shown)
+    assert wins[0].shown == shown_before
+    sched.run()
+    assert wins[0].shown[-1] == "Shock [M19-156] aaaa0004.jpg"    # consumed at the next change
+
+
+def test_hold_keeps_monitor_still_and_out_of_pairing(tmp_path, monkeypatch):
+    rot, wins, sched, _, _ = _rotator(tmp_path, LIB)
+    rot.start()
+    sched.run()
+    rot.display(tmp_path / "Shock [M19-156] aaaa0004.jpg", target=1, hold=True)
+    # Lead now always draws the DFC; the held right monitor must not get its back.
+    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+                        tmp_path / FRONT if any(p.name == FRONT for p in pool) else pool[0])
+    for _ in range(3):
+        sched.run()
+        assert wins[1].shown[-1] == "Shock [M19-156] aaaa0004.jpg"
+    assert not rot.queued
+    rot.resume()
+    sched.run()
+    assert wins[1].shown[-1] != "Shock [M19-156] aaaa0004.jpg"
+
+
+def test_skip_releases_holds(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, LIB)
+    rot.start()
+    sched.run()
+    rot.display(tmp_path / "Shock [M19-156] aaaa0004.jpg", target=0, hold=True)
+    rot.skip()
+    assert not rot.held
+
+
+def test_cli_show_writes_request_host_reads_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path / "requests")
+    assert host_app.cli(["show", "Delver of Secrets", "--monitor", "2", "--hold"]) == 0
+    assert host_app.cli(["resume"]) == 0
+    assert list((tmp_path / "requests").glob("*.tmp")) == []      # renamed into place, never half-written
+    reqs = host_app.take_requests()
+    assert reqs == [{"action": "show", "card": "Delver of Secrets", "monitor": "2", "when": "now", "hold": True},
+                    {"action": "resume"}]
+    assert host_app.take_requests() == []                         # consumed
+
+
+def test_cli_find(tmp_path, monkeypatch, capsys):
+    d = _library_dir(tmp_path, LIB)
+    monkeypatch.setattr(host_app, "read_config", lambda: {**host_app.DEFAULTS, "wallpaper_dir": str(d)})
+    assert host_app.cli(["find", "bolt"]) == 0
+    out = capsys.readouterr().out
+    assert "Lightning Bolt (M10-146)" in out and "Shock" not in out
+    assert host_app.cli(["find", "zzzz"]) == 1
+
+
+def test_take_requests_skips_garbage(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path)
+    (tmp_path / "1.json").write_text("{not json")
+    (tmp_path / "2.json").write_text('{"action": "skip"}')
+    assert host_app.take_requests() == [{"action": "skip"}]
+    assert list(tmp_path.iterdir()) == []

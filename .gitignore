@@ -30,3 +30,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# "Show this card" request files (transient)
+requests/

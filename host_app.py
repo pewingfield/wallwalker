@@ -58,6 +58,9 @@ LOG_PATH = HERE / "host_app.log"
 # install.ps1 creates this to ask a running host to shut down cleanly
 # (releasing RGB devices) instead of killing it outright.
 QUIT_REQUEST_PATH = HERE / "host_app.quit"
+# "Show this card" requests - JSON files dropped here (by the CLI, or any
+# script) are picked up by the running host within about a second.
+REQUESTS_DIR = HERE / "requests"
 WINDOW_TITLE = "MTG Wallpaper Host"
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 OPENRGB_TASK = "MTG Wallpapers OpenRGB"  # registered by setup-openrgb.ps1
@@ -300,6 +303,19 @@ def face_key(path):
     return ((m.group("setnum"), m.group("id").lower()), int(m.group("face"))) if m else None
 
 
+_NAME_RE = re.compile(r"^(?P<name>.*?) \[(?P<setnum>[^\]]+)\]")
+
+
+def card_name(path):
+    m = _NAME_RE.match(Path(path).stem)
+    return m.group("name") if m else Path(path).stem
+
+
+def card_setnum(path):
+    m = _NAME_RE.match(Path(path).stem)
+    return m.group("setnum") if m else ""
+
+
 class Library:
     """The wallpaper folder's image list plus a double-faced-card index,
     re-read only when the folder's modification time changes (with ~55k
@@ -337,6 +353,60 @@ class Library:
         key = face_key(path)
         return self._faces.get(key[0]) if key else None
 
+    def entries(self):
+        """One (label, search text, path) per card for search/pickers - a
+        double-faced card once, by its front, labelled "Front // Back (SET-NUM)"."""
+        if getattr(self, "_entries_for", None) is not self.files:
+            out = []
+            for path in self.files:
+                faces = self.faces_of(path)
+                if faces and path != faces[0]:
+                    continue
+                names = [card_name(f) for f in (faces or [path])]
+                label = f"{' // '.join(names)} ({card_setnum(path)})"
+                out.append((label, label.lower(), path))
+            out.sort(key=lambda e: e[1])
+            self._entries, self._entries_for = out, self.files
+        return self._entries
+
+    def search(self, query, limit=200):
+        """Entries whose label contains every word of query, best first:
+        exact name, then name starting with the query, then the rest."""
+        words = query.lower().split()
+        if not words:
+            return self.entries()[:limit]
+        q = " ".join(words)
+        hits = [e for e in self.entries() if all(w in e[1] for w in words)]
+
+        def rank(e):
+            name = e[1].rsplit(" (", 1)[0]
+            front = name.split(" // ")[0]
+            return (0 if q in (name, front) else 1 if name.startswith(q) else 2, e[1])
+
+        hits.sort(key=rank)
+        return hits[:limit]
+
+    def find_card(self, name, set_code=None):
+        """Path for a card by name, optionally narrowed by set ("ISD" or
+        "ISD-51"). An exact face name returns that face's own file (so the
+        back of a DFC can be asked for directly); "Front // Back" returns
+        the front. Several printings of an exact name: one at random.
+        Otherwise the best partial match, or None."""
+        q = " ".join(name.lower().split())
+
+        def set_ok(path):
+            if not set_code:
+                return True
+            sn, sc = card_setnum(path).upper(), set_code.strip().upper()
+            return sn == sc or sn.startswith(sc + "-")
+
+        exact = [p for p in self.files if set_ok(p) and card_name(p).lower() == q]
+        exact += [e[2] for e in self.entries() if set_ok(e[2]) and e[1].rsplit(" (", 1)[0] == q and e[2] not in exact]
+        if exact:
+            return random.choice(exact)
+        hits = [e for e in self.search(q, limit=100000) if set_ok(e[2])]
+        return hits[0][2] if hits else None
+
 
 class Rotator:
     """Decides what every monitor shows next and when. Pure logic - the
@@ -362,6 +432,7 @@ class Rotator:
         self.cursor = [-1]               # sequential (shuffle off) position, shared
         self.queued = {}                 # window -> path assigned by a DFC pairing
         self.on_screen = {}              # window -> path it's showing (or about to)
+        self.held = set()                # windows a manual "hold" is keeping still
         self._timers = {}                # key -> timer id
         self.warned_empty = False
 
@@ -396,23 +467,62 @@ class Rotator:
             for i, w in enumerate(self.order):
                 self._set_timer(w, first_delay_ms + i * self._stagger_ms(), lambda w=w: self._cascade_tick(w))
 
-    def skip(self):
-        """Advance every monitor now (even while paused), then carry on."""
+    def _reschedule_full_interval(self):
+        """Everyone's next change a full interval from now (after a skip or
+        a manually shown card, so it gets its full time on screen)."""
         self.stop()
-        self._advance(self.order, force=True)
         if self._mode() == "sync":
             self._set_timer("sync", self._interval_ms(), self._sync_cycle)
         else:
             for i, w in enumerate(self.order):
                 self._set_timer(w, self._interval_ms() + i * self._stagger_ms(), lambda w=w: self._cascade_tick(w))
 
+    def skip(self):
+        """Advance every monitor now (even while paused or held), then carry on."""
+        self.held.clear()
+        self._advance(self.order, force=True)
+        self._reschedule_full_interval()
+
+    def resume(self):
+        self.held.clear()
+
+    def display(self, path, target="all", when="now", hold=False):
+        """Show a specific card. target: "all" or a 0-based position in
+        left-to-right order. On "all", a double-faced card spreads its faces
+        left to right (front first) and a single card goes on every monitor;
+        on one monitor, exactly the file given (so a back face can be asked
+        for directly). when: "now", or "next" to queue it for each target's
+        next change. hold: keep those monitors on it until resumed/skipped.
+        Returns {position: filename} for logging/feedback."""
+        path = Path(path)
+        if target == "all":
+            faces = self.library.faces_of(path)
+            if faces and len(self.order) > 1:
+                assignment = dict(zip(self.order, faces))
+            else:
+                assignment = {w: (faces[0] if faces else path) for w in self.order}
+        else:
+            assignment = {self.order[int(target)]: path}
+        if when == "next":
+            for w, f in assignment.items():
+                self.queued[w] = f
+        else:
+            for w, f in assignment.items():
+                self.queued.pop(w, None)
+                self.on_screen[w] = f
+                w.show(f)
+            self._reschedule_full_interval()
+        if hold:
+            self.held.update(assignment)
+        return {self.order.index(w): f.name for w, f in assignment.items()}
+
     def _sync_cycle(self):
         if not self.is_paused():
-            self._advance(self.order)
+            self._advance([w for w in self.order if w not in self.held])
         self._set_timer("sync", 1000 if self.is_paused() else self._interval_ms(), self._sync_cycle)
 
     def _cascade_tick(self, window):
-        if not self.is_paused():
+        if not self.is_paused() and window not in self.held:
             self._advance([window])
         self._set_timer(window, 1000 if self.is_paused() else self._interval_ms(),
                         lambda: self._cascade_tick(window))
@@ -452,8 +562,9 @@ class Rotator:
         faces = self.library.faces_of(path)
         if not faces:
             return path
-        # Lead shows the front whichever face was drawn; the rest go right.
-        neighbours = self.order[1:]
+        # Lead shows the front whichever face was drawn; the rest go right
+        # (but never onto a monitor a manual hold is keeping still).
+        neighbours = [w for w in self.order[1:] if w not in self.held]
         for w, face in zip(neighbours, faces[1:]):
             self.queued[w] = face
         log.info("Double-faced card: %s", " | ".join(f.name for f in faces[:len(self.order)]))
@@ -487,6 +598,125 @@ def saturate(rgb, boost):
         return rgb
     avg = sum(rgb) / 3
     return tuple(max(0, min(255, round(avg + (v - avg) * boost))) for v in rgb)
+
+
+# ---------------------------------------------------------------------------
+# "Show this card" requests (tray picker, CLI, or any script)
+# ---------------------------------------------------------------------------
+
+def resolve_request(req, library, monitor_count):
+    """Turns a request dict into what Rotator.display() needs.
+    Request keys: action ("show" default, "resume", "skip"); card (name),
+    set (e.g. "ISD"), file (exact filename in the wallpaper folder),
+    face (1 = front, 2 = back...), monitor ("all" or 1..N, left to right),
+    when ("now" or "next"), hold (bool).
+    Returns ("resume",) / ("skip",) / ("show", path, target, when, hold).
+    Raises ValueError with a readable message for anything unusable."""
+    action = req.get("action", "show")
+    if action in ("resume", "skip"):
+        return (action,)
+    if action != "show":
+        raise ValueError(f"unknown action {action!r}")
+    if req.get("file"):
+        path = next((f for f in library.files if f.name == req["file"]), None)
+        if path is None:
+            raise ValueError(f"no file named {req['file']!r} in the wallpaper folder")
+    elif req.get("card"):
+        path = library.find_card(req["card"], req.get("set"))
+        if path is None:
+            raise ValueError(f"no card matching {req['card']!r}" + (f" in set {req['set']}" if req.get("set") else ""))
+    else:
+        raise ValueError("a show request needs 'card' or 'file'")
+    if req.get("face"):
+        faces = library.faces_of(path) or [path]
+        index = int(req["face"]) - 1
+        if not 0 <= index < len(faces):
+            raise ValueError(f"{card_name(path)} has {len(faces)} face(s), not {req['face']}")
+        path = faces[index]
+    monitor = req.get("monitor", "all")
+    if str(monitor).lower() == "all":
+        target = "all"
+    else:
+        try:
+            target = int(monitor) - 1
+        except (TypeError, ValueError):
+            raise ValueError(f"monitor must be 'all' or 1-{monitor_count}, not {monitor!r}") from None
+        if not 0 <= target < monitor_count:
+            raise ValueError(f"monitor must be 'all' or 1-{monitor_count}, not {monitor!r}")
+    when = req.get("when", "now")
+    if when not in ("now", "next"):
+        raise ValueError(f"when must be 'now' or 'next', not {when!r}")
+    return ("show", path, target, when, bool(req.get("hold", False)))
+
+
+def write_request(req):
+    """Drops a request for the running host. Written to a temp name and
+    renamed, so the host never reads a half-written file."""
+    REQUESTS_DIR.mkdir(exist_ok=True)
+    final = REQUESTS_DIR / f"{time.time_ns()}.json"
+    tmp = final.with_suffix(".tmp")
+    tmp.write_text(json.dumps(req), encoding="utf-8")
+    tmp.replace(final)
+    return final
+
+
+def take_requests():
+    """Pending request files, oldest first, each removed as it's read.
+    Unparsable files are logged and removed rather than retried forever."""
+    if not REQUESTS_DIR.is_dir():
+        return []
+    out = []
+    for f in sorted(REQUESTS_DIR.glob("*.json")):
+        try:
+            out.append(json.loads(f.read_text(encoding="utf-8-sig")))
+        except Exception as exc:
+            log.warning("Ignoring unreadable request %s: %s", f.name, exc)
+        f.unlink(missing_ok=True)
+    return out
+
+
+def cli(argv):
+    """python host_app.py show|find|resume|skip ... - talks to the running
+    host through request files; find just searches the library."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="host_app.py", description="Control the running MTG wallpaper host.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    show = sub.add_parser("show", help="show a specific card")
+    show.add_argument("card", nargs="?", help='card name, e.g. "Delver of Secrets" (partial names work)')
+    show.add_argument("--set", help='set code, e.g. ISD (or ISD-51 for one printing)')
+    show.add_argument("--file", help="exact filename in the wallpaper folder instead of a name")
+    show.add_argument("--face", type=int, help="1 = front, 2 = back of a double-faced card")
+    show.add_argument("--monitor", default="all", help="all (default) or 1..N, numbered left to right")
+    show.add_argument("--next", action="store_true", help="queue it for the next change instead of now")
+    show.add_argument("--hold", action="store_true", help="keep it there until resumed/skipped")
+    find = sub.add_parser("find", help="search the wallpaper library")
+    find.add_argument("query", nargs="+")
+    find.add_argument("--limit", type=int, default=25)
+    sub.add_parser("resume", help="release held monitors and unpause")
+    sub.add_parser("skip", help="advance every monitor now")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "find":
+        library = Library()
+        library.refresh(wallpaper_dir(read_config()))
+        hits = library.search(" ".join(args.query), limit=args.limit)
+        for label, _, path in hits:
+            print(f"{label}    [{path.name}]")
+        if not hits:
+            print("No matches.")
+        return 0 if hits else 1
+    if args.cmd == "show":
+        if not (args.card or args.file):
+            ap.error("show needs a card name or --file")
+        req = {"action": "show", "card": args.card, "set": args.set, "file": args.file, "face": args.face,
+               "monitor": args.monitor, "when": "next" if args.next else "now", "hold": args.hold}
+        req = {k: v for k, v in req.items() if v not in (None, False)}
+    else:
+        req = {"action": args.cmd}
+    path = write_request(req)
+    print(f"Request sent ({path.name}). If nothing happens, check that the host is running and see host_app.log.")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -649,8 +879,9 @@ def build_tray_icon(state):
         pystray.MenuItem(
             "Pause rotation",
             lambda icon, item: UI_ACTIONS.put(("toggle_pause",)),
-            checked=lambda item: state["paused"],
+            checked=lambda item: state["paused"] or state.get("held", lambda: False)(),
         ),
+        pystray.MenuItem("Show a card...", lambda icon, item: UI_ACTIONS.put(("picker",))),
         pystray.MenuItem("Skip to next card", lambda icon, item: UI_ACTIONS.put(("skip",))),
         pystray.MenuItem(
             "Set up OpenRGB (fans, RAM, motherboard)...",
@@ -1200,11 +1431,133 @@ class MonitorWindow:
                 self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
 
 
+class CardPicker:
+    """Tray > "Show a card...": type to search, pick a printing (with a
+    preview), choose the monitor(s), now or next, and whether to hold."""
+
+    def __init__(self, root, library, monitor_count, on_submit):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.library = library
+        self.on_submit = on_submit
+        self.results = []
+        self._pending = None
+        self._preview = None
+
+        top = self.top = tk.Toplevel(root)
+        top.title("Show a card - MTG Wallpapers")
+        top.attributes("-topmost", True)
+        top.columnconfigure(0, weight=1)
+        top.rowconfigure(1, weight=1)
+
+        self.query = tk.StringVar()
+        entry = ttk.Entry(top, textvariable=self.query, width=48)
+        entry.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=(8, 4))
+        self.query.trace_add("write", lambda *a: self._debounce())
+
+        frame = ttk.Frame(top)
+        frame.grid(row=1, column=0, sticky="nsew", padx=(8, 4))
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        self.listbox = tk.Listbox(frame, height=16, activestyle="dotbox", exportselection=False)
+        self.listbox.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=self.listbox.yview)
+        bar.grid(row=0, column=1, sticky="ns")
+        self.listbox.configure(yscrollcommand=bar.set)
+        self.listbox.bind("<<ListboxSelect>>", lambda e: self._show_preview())
+        self.listbox.bind("<Double-Button-1>", lambda e: self._submit())
+
+        side = ttk.Frame(top)
+        side.grid(row=1, column=1, sticky="n", padx=(4, 8))
+        self.preview = ttk.Label(side, text="(select a card)", anchor="center", width=40)
+        self.preview.grid(row=0, column=0, columnspan=2, pady=(0, 8))
+        ttk.Label(side, text="Show on").grid(row=1, column=0, sticky="w")
+        self.target = ttk.Combobox(side, state="readonly", width=16,
+                                   values=["All monitors"] + [f"Monitor {i + 1}" for i in range(monitor_count)])
+        self.target.current(0)
+        self.target.grid(row=1, column=1, sticky="w")
+        self.when = tk.StringVar(value="now")
+        ttk.Radiobutton(side, text="Now", variable=self.when, value="now").grid(row=2, column=0, sticky="w")
+        ttk.Radiobutton(side, text="Up next", variable=self.when, value="next").grid(row=2, column=1, sticky="w")
+        self.hold = tk.BooleanVar(value=False)
+        ttk.Checkbutton(side, text="Hold until resumed", variable=self.hold).grid(row=3, column=0, columnspan=2,
+                                                                                  sticky="w", pady=(4, 0))
+        buttons = ttk.Frame(side)
+        buttons.grid(row=4, column=0, columnspan=2, pady=(10, 0))
+        ttk.Button(buttons, text="Show", command=self._submit).grid(row=0, column=0, padx=4)
+        ttk.Button(buttons, text="Close", command=top.destroy).grid(row=0, column=1, padx=4)
+        self.status = ttk.Label(top, text="", foreground="gray")
+        self.status.grid(row=2, column=0, columnspan=2, sticky="w", padx=8, pady=(4, 8))
+
+        top.bind("<Return>", lambda e: self._submit())
+        top.bind("<Escape>", lambda e: top.destroy())
+        self._refresh()
+        top.after(50, lambda: (top.lift(), top.focus_force(), entry.focus_set()))
+
+    def alive(self):
+        try:
+            return bool(self.top.winfo_exists())
+        except Exception:
+            return False
+
+    def raise_(self):
+        self.top.deiconify()
+        self.top.lift()
+        self.top.focus_force()
+
+    def _debounce(self):
+        if self._pending:
+            self.top.after_cancel(self._pending)
+        self._pending = self.top.after(150, self._refresh)
+
+    def _refresh(self):
+        self._pending = None
+        self.results = self.library.search(self.query.get(), limit=300)
+        self.listbox.delete(0, "end")
+        for label, _, _ in self.results:
+            self.listbox.insert("end", label)
+        self.status.configure(text=f"{len(self.results)} shown" + (" (refine to see more)" if len(self.results) == 300 else ""))
+        if self.results:
+            self.listbox.selection_set(0)
+            self._show_preview()
+
+    def _selected(self):
+        sel = self.listbox.curselection()
+        return self.results[sel[0]][2] if sel else None
+
+    def _show_preview(self):
+        from PIL import Image, ImageTk
+
+        path = self._selected()
+        if path is None:
+            return
+        try:
+            with Image.open(path) as img:
+                img = img.convert("RGB")
+                img.thumbnail((360, 203))
+            self._preview = ImageTk.PhotoImage(img)
+            self.preview.configure(image=self._preview, text="")
+        except Exception as exc:
+            self.preview.configure(image="", text=f"(no preview: {exc})")
+
+    def _submit(self):
+        path = self._selected()
+        if path is None:
+            return
+        idx = self.target.current()
+        target = "all" if idx <= 0 else idx - 1
+        result = self.on_submit(path, target, self.when.get(), self.hold.get())
+        self.status.configure(text=result or "")
+
+
 # ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("show", "find", "resume", "skip"):
+        return cli(sys.argv[1:])
     import tkinter as tk
 
     setup_file_logging()
@@ -1236,6 +1589,16 @@ def main():
     windows = [MonitorWindow(root, i, m, cfg, rgb_worker) for i, m in enumerate(monitors)]
     rotator = Rotator(windows, get_cfg=lambda: state["cfg"], is_paused=lambda: state["paused"],
                       after=root.after, cancel=root.after_cancel)
+    state["held"] = lambda: bool(rotator.held)
+    picker = {"window": None}
+
+    def show_card(path, target, when, hold):
+        """Shared by the tray picker and request files. Returns a status line."""
+        rotator.library.refresh(wallpaper_dir(state["cfg"]))
+        placed = rotator.display(path, target, when, hold)
+        where = ", ".join(f"monitor {pos + 1}: {name}" for pos, name in sorted(placed.items()))
+        log.info("Showing (%s%s): %s", when, ", held" if hold else "", where)
+        return ("Queued" if when == "next" else "Showing") + (" and holding" if hold else "") + f" - {where}"
 
     tray = {"icon": None, "light": taskbar_is_light()}
 
@@ -1306,8 +1669,19 @@ def main():
             except OSError:
                 log.exception("Could not save the RGB toggle to %s", CONFIG_PATH.name)
         elif name == "toggle_pause":
-            state["paused"] = not state["paused"]
-            log.info("Rotation %s", "paused" if state["paused"] else "resumed")
+            if state["paused"] or rotator.held:
+                state["paused"] = False
+                rotator.resume()
+                log.info("Rotation resumed")
+            else:
+                state["paused"] = True
+                log.info("Rotation paused")
+        elif name == "picker":
+            if picker["window"] is not None and picker["window"].alive():
+                picker["window"].raise_()
+            else:
+                rotator.library.refresh(wallpaper_dir(state["cfg"]))
+                picker["window"] = CardPicker(root, rotator.library, len(windows), show_card)
         elif name == "skip":
             rotator.skip()
         elif name == "open_config":
@@ -1372,6 +1746,24 @@ def main():
         if stopping["done"]:
             return
         beats["n"] += 1
+        if beats["n"] % 7 == 0:  # ~1s: requests dropped by the CLI or other scripts
+            for req in take_requests():
+                try:
+                    rotator.library.refresh(wallpaper_dir(state["cfg"]))
+                    resolved = resolve_request(req, rotator.library, len(windows))
+                    if resolved[0] == "resume":
+                        state["paused"] = False
+                        rotator.resume()
+                        log.info("Rotation resumed (request)")
+                    elif resolved[0] == "skip":
+                        rotator.skip()
+                    else:
+                        show_card(*resolved[1:])
+                except ValueError as exc:
+                    log.warning("Request %s: %s", req, exc)
+                    notify(f"Couldn't show that: {exc}")
+                except Exception:
+                    log.exception("Request %s failed", req)
         if beats["n"] % 7 == 0 and QUIT_REQUEST_PATH.exists():  # ~1s
             QUIT_REQUEST_PATH.unlink(missing_ok=True)
             log.info("Quit requested by %s", QUIT_REQUEST_PATH.name)
@@ -1419,4 +1811,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

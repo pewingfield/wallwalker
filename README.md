@@ -66,12 +66,40 @@ right-click for:
 | --- | --- |
 | *(status line)* | What each RGB backend is doing, e.g. `OpenRGB: 6 devices  \|  Razer: connected` |
 | RGB sync | Claims OpenRGB + Razer Chroma devices and drives them from the primary monitor's card; untick to hand them back to iCUE/L-Connect/Synapse. Saved to `host_config.json` |
-| Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color) |
-| Skip to next card | Advances every monitor now, even while paused |
+| Pause rotation | Freezes every monitor on its current card (and the LEDs on their current color); also shows ticked while a card is held - untick to release |
+| Show a card... | Search for a card and put it on all monitors or one - see below |
+| Skip to next card | Advances every monitor now, even while paused (and releases holds) |
 | Set up OpenRGB... | Shown until OpenRGB is set up - runs `setup-openrgb.ps1` |
 | Open config file / Open log file | `host_config.json` / `host_app.log` in your default editor |
 | Restart | Restarts the host in place |
 | Quit | Releases the RGB devices and exits; relaunch from the Start Menu shortcut |
+
+**Showing a specific card:** tray -> *Show a card...* opens a search window:
+type part of a name, pick a printing (there's a preview), then choose
+*All monitors* or *Monitor 1/2/...* (numbered left to right), *Now* or *Up
+next*, and optionally *Hold until resumed*. On all monitors a double-faced
+card puts its front on monitor 1 and back on monitor 2; a single card goes
+on every monitor. *Now* gives it a full interval before rotation carries
+on; *Hold* keeps it until you untick Pause or Skip. The lights follow
+whatever's on the primary monitor, as always.
+
+The same from the command line (or anything that can run a command or
+write a file - Stream Deck, Home Assistant, n8n, Task Scheduler):
+
+```
+python host_app.py find delver
+python host_app.py show "Delver of Secrets"                 # all monitors, now
+python host_app.py show "Lightning Bolt" --set M10 --monitor 2 --hold
+python host_app.py show "Insectile Aberration" --monitor 1  # a back face, by name
+python host_app.py show "Shock" --next                      # queue for the next change
+python host_app.py resume                                   # release holds / unpause
+python host_app.py skip
+```
+
+These drop a small JSON request into `requests\` that the running host
+picks up within a second, e.g. `{"card": "Delver of Secrets", "monitor": 2,
+"hold": true}` (keys: `action` show/resume/skip, `card`, `set`, `file`,
+`face`, `monitor` all or 1..N, `when` now/next, `hold`).
 
 **Updating:** `git pull` in the project folder - that's it. The host
 notices its own code changed, waits for the pull to finish, test-loads the

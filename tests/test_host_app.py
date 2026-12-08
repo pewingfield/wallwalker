@@ -1222,3 +1222,15 @@ def test_requests_in_the_same_clock_tick_are_all_kept_in_order(tmp_path, monkeyp
     for i in range(12):
         host_app.write_request({"action": "show", "card": f"Card {i}"})
     assert [r["card"] for r in host_app.take_requests()] == [f"Card {i}" for i in range(12)]
+
+
+def test_exit_watchdog_forces_exit_and_logs_stacks(tmp_path, monkeypatch):
+    log_file = tmp_path / "host_app.log"
+    monkeypatch.setattr(host_app, "LOG_PATH", log_file)
+    exited = threading.Event()
+    codes = []
+    monkeypatch.setattr(host_app, "hard_exit", lambda code: (codes.append(code), exited.set()))
+    host_app.start_exit_watchdog(timeout=0.05)
+    assert exited.wait(5)
+    assert codes == [1]
+    assert "exit_watchdog" in log_file.read_text() or "Thread" in log_file.read_text()   # stacks were dumped

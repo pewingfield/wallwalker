@@ -2396,8 +2396,12 @@ def main():
 
     log.info("MTG Wallpapers v%s (Python %s)", __version__, sys.version.split()[0])
     restarted = "--after-restart" in sys.argv
-    if not acquire_single_instance(wait_seconds=30 if restarted else 0):
-        log.info("Another MTG Wallpaper Host is already running - exiting.")
+    if not acquire_single_instance(wait_seconds=60 if restarted else 0):
+        if restarted:
+            log.error("Restart: the previous copy still hasn't exited after 60s - giving up. End pythonw.exe in "
+                      "Task Manager and start MTG Wallpapers again.")
+        else:
+            log.info("Another MTG Wallpaper Host is already running - exiting.")
         return
     if restarted:
         log.info("Restarted")
@@ -2490,6 +2494,7 @@ def main():
             return
         stopping["done"] = True
         log.info("Shutting down")
+        start_exit_watchdog()
         stream_worker.stop()
         update_worker.stop()
         server = locals_holder.get("scryfall_server")
@@ -2920,6 +2925,40 @@ def main():
             root.destroy()
         except Exception:
             pass
+    log.info("Stopped")
+    hard_exit(0)
+
+
+SHUTDOWN_TIMEOUT_SECONDS = 10
+
+
+def hard_exit(code):
+    """Ends the process now, skipping Python's own exit cleanup. Everything
+    that matters (lights released, windows closed) is done by shutdown();
+    the cleanup that follows has hung once on Windows after an update,
+    leaving the old copy holding the single-instance lock so the new one
+    gave up and nothing was running."""
+    logging.shutdown()
+    os._exit(code)
+
+
+def start_exit_watchdog(timeout=SHUTDOWN_TIMEOUT_SECONDS):
+    """If shutting down takes longer than timeout, log where every thread
+    is stuck and force the exit - a restart or update must never leave a
+    stuck copy behind."""
+    def watchdog():
+        time.sleep(timeout)
+        log.warning("Shutdown didn't finish within %ss - thread stacks follow, then exiting anyway", timeout)
+        try:
+            import faulthandler
+
+            with open(LOG_PATH, "a", encoding="utf-8") as f:
+                faulthandler.dump_traceback(file=f, all_threads=True)
+        except Exception:
+            pass
+        hard_exit(1)
+
+    threading.Thread(target=watchdog, daemon=True, name="exit_watchdog").start()
 
 
 if __name__ == "__main__":

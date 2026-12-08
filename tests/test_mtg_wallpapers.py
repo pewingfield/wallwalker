@@ -201,3 +201,12 @@ def test_side_borders_fill_the_bars_with_the_frame(size, monkeypatch):
     corner = out.getpixel((3, 3))
     assert corner[2] > corner[0] + 60                     # blue frame where the black bar would be
     assert min(out.getpixel((size[0] // 2, size[1] // 2))) > 240   # the art, untouched, in the middle
+
+
+@pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
+def test_artifacts_are_grey_and_lands_brown(style):
+    import frames
+    ar, ag, ab = frames.PALETTES[style]["artifact"][0]
+    lr, lg, lb = frames.PALETTES[style]["land"][0]
+    assert max(ar, ag, ab) - min(ar, ag, ab) < 30          # grey: channels close together
+    assert lr > lg > lb and lr - lb > 50                    # brown: warm, red > green > blue

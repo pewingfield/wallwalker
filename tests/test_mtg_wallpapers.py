@@ -63,3 +63,24 @@ def test_real_image_is_saved(images_dir):
     saved = images_dir / _target()["filename"]
     with Image.open(saved) as img:
         assert img.format == "JPEG"
+
+
+def test_scryfall_icon_cache_follows_icon_url(tmp_path, monkeypatch):
+    """Scryfall swaps placeholder set icons for the real one after reveal,
+    with a new versioned URL - the cached icon must follow it."""
+    pytest.importorskip("svg.path")
+    square = '<svg viewBox="0 0 10 10"><path d="m0 0h10v10h-10z"/></svg>'
+    bars = '<svg viewBox="0 0 10 10"><path d="m0 0h2v10h-2zm8 0h2v10h-2z"/></svg>'
+    served = {"https://svgs.scryfall.io/sets/slz.svg?1": square, "https://svgs.scryfall.io/sets/slz.svg?2": bars}
+    info = {"parent": {}, "icon": {"slz": "https://svgs.scryfall.io/sets/slz.svg?1"}}
+    monkeypatch.setattr(mtg_wallpapers, "KEYRUNE_DIR", tmp_path)
+    monkeypatch.setattr(mtg_wallpapers, "_load_scryfall_set_info", lambda: info)
+    monkeypatch.setattr(mtg_wallpapers.requests, "get", lambda url, **kw: types.SimpleNamespace(
+        content=served[url].encode(), raise_for_status=lambda: None))
+    monkeypatch.setattr(mtg_wallpapers, "_SCRYFALL_ICON_RASTER_CACHE", {})
+    first = mtg_wallpapers.get_scryfall_raster_icon("slz", "rare", 40)
+    info["icon"]["slz"] = "https://svgs.scryfall.io/sets/slz.svg?2"
+    monkeypatch.setattr(mtg_wallpapers, "_SCRYFALL_ICON_RASTER_CACHE", {})  # a later run
+    second = mtg_wallpapers.get_scryfall_raster_icon("slz", "rare", 40)
+    assert first.tobytes() != second.tobytes()
+    assert len(list((tmp_path / "scryfall_svgs").iterdir())) == 2

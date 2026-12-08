@@ -12,6 +12,7 @@ C:\\MTGWallpapers\\wallpapers (override with the MTG_WALLPAPER_DIR env var).
 """
 
 import gzip
+import hashlib
 import io
 import json
 import logging
@@ -752,7 +753,9 @@ def _load_scryfall_set_info():
     if _SCRYFALL_SET_INFO is not None:
         return _SCRYFALL_SET_INFO
 
-    cache_path = KEYRUNE_DIR / "scryfall_set_info.json"
+    # _v2: forces one refetch for installs whose cache predates the icon
+    # files being versioned by URL (see get_scryfall_raster_icon).
+    cache_path = KEYRUNE_DIR / "scryfall_set_info_v2.json"
     if not _is_stale(cache_path, KEYRUNE_REFRESH_DAYS):
         try:
             _SCRYFALL_SET_INFO = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -896,8 +899,18 @@ def get_scryfall_raster_icon(set_code, rarity, size):
     if mem_key in _SCRYFALL_ICON_RASTER_CACHE:
         return _SCRYFALL_ICON_RASTER_CACHE[mem_key]
 
+    icon_uri = _load_scryfall_set_info()["icon"].get(code)
+    if not icon_uri:
+        _SCRYFALL_ICON_RASTER_CACHE[mem_key] = None
+        return None
+    # Scryfall versions its icon URLs (".../slz.svg?1796619600") and
+    # replaces placeholder icons after a set is revealed, so the files are
+    # cached per URL - a new icon gets fetched instead of the old one being
+    # kept forever (which is how The Zeta Set kept a placeholder symbol).
+    version = hashlib.sha1(icon_uri.encode("utf-8")).hexdigest()[:8]
+
     png_dir = KEYRUNE_DIR / "scryfall_svg_icons"
-    png_cache = png_dir / f"{code}_{rarity_key}_{size}.png"
+    png_cache = png_dir / f"{code}_{version}_{rarity_key}_{size}.png"
     if png_cache.exists():
         try:
             icon = Image.open(png_cache).convert("RGBA")
@@ -906,13 +919,8 @@ def get_scryfall_raster_icon(set_code, rarity, size):
         except Exception:
             pass  # corrupt cache entry, fall through and regenerate
 
-    icon_uri = _load_scryfall_set_info()["icon"].get(code)
-    if not icon_uri:
-        _SCRYFALL_ICON_RASTER_CACHE[mem_key] = None
-        return None
-
     svg_dir = KEYRUNE_DIR / "scryfall_svgs"
-    svg_path = svg_dir / f"{code}.svg"
+    svg_path = svg_dir / f"{code}_{version}.svg"
     if not svg_path.exists():
         try:
             svg_dir.mkdir(parents=True, exist_ok=True)

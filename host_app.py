@@ -1010,7 +1010,12 @@ def write_request(req):
     """Drops a request for the running host. Written to a temp name and
     renamed, so the host never reads a half-written file."""
     REQUESTS_DIR.mkdir(exist_ok=True)
-    final = REQUESTS_DIR / f"{time.time_ns()}.json"
+    # Sortable by time, and unique even within one clock tick: Windows'
+    # clock is coarse enough that two quick requests got the same name and
+    # the second silently replaced the first. The counter keeps order
+    # within this process; the random part keeps processes apart.
+    write_request.seq = getattr(write_request, "seq", 0) + 1
+    final = REQUESTS_DIR / f"{time.time_ns():020d}-{write_request.seq:06d}-{os.urandom(4).hex()}.json"
     tmp = final.with_suffix(".tmp")
     tmp.write_text(json.dumps(req), encoding="utf-8")
     tmp.replace(final)

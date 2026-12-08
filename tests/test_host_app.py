@@ -1212,3 +1212,13 @@ def test_save_config_values_keeps_other_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(host_app, "CONFIG_PATH", cfg_path)
     host_app.save_config_values({"overlay_scale": 1.25, "overlay_name": False}, host_app.DEFAULTS)
     assert json.loads(cfg_path.read_text()) == {"interval_seconds": 30, "overlay_scale": 1.25, "overlay_name": False}
+
+
+def test_requests_in_the_same_clock_tick_are_all_kept_in_order(tmp_path, monkeypatch):
+    # Windows' clock can return the same time for back-to-back calls;
+    # requests used to be named by time alone, so one replaced the other.
+    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path / "requests")
+    monkeypatch.setattr(host_app.time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    for i in range(12):
+        host_app.write_request({"action": "show", "card": f"Card {i}"})
+    assert [r["card"] for r in host_app.take_requests()] == [f"Card {i}" for i in range(12)]

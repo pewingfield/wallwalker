@@ -99,12 +99,14 @@ SKIP_NAME_KEYWORDS = {
     "Checklist",
 }
 
-# Add card name and artist as a small caption in the lower-right corner.
-# Requires Pillow.
-ADD_TEXT_OVERLAY = True
+# Bump when a change affects how wallpapers are rendered: main() then
+# re-renders existing files in place (each file records the schema it was
+# rendered with). Overlay changes don't need this - the host draws
+# overlays live (draw_overlay); this is for the canvas/art itself.
+RENDER_SCHEMA = "7.0"
 
 # Vertical gap, in px, between the name line's ink-bottom and the artist
-# row's ink-top. Measured ink-to-ink (see add_overlay), not box-to-box, so
+# row's ink-top. Measured ink-to-ink (see draw_overlay), not box-to-box, so
 # this is the actual visible gap regardless of font metrics.
 NAME_ARTIST_GAP_PX = 6
 
@@ -113,7 +115,7 @@ NAME_ARTIST_GAP_PX = 6
 # font (github.com/andrewgioia/keyrune) - one glyph per set code, MIT/CC0
 # licensed, no native libraries needed. Keyrune is always preferred; see
 # USE_SCRYFALL_SVG_FALLBACK below for what happens when it has nothing.
-ADD_SET_ICON = True
+# (Whether it's shown at all is an Appearance setting in the host.)
 
 KEYRUNE_TTF_URL = "https://raw.githubusercontent.com/andrewgioia/keyrune/master/fonts/keyrune.ttf"
 KEYRUNE_CSS_URL = "https://raw.githubusercontent.com/andrewgioia/keyrune/master/css/keyrune.css"
@@ -170,11 +172,9 @@ RARITY_COLORS = {
 }
 DEFAULT_RARITY_COLOR = RARITY_COLORS["common"]
 
-# Show the card's mana cost as real MTG pips (colored circle + symbol, the
-# same as the actual card frame) in the top-right corner. Toggle off to
-# disable entirely - existing cached wallpapers won't change until the
-# next re-render (bump SCHEMA_VERSION to force one).
-ADD_MANA_COST = True
+# The card's mana cost is drawn as real MTG pips (colored circle + symbol,
+# the same as the actual card frame); shown or not, and where, is an
+# Appearance setting in the host.
 
 MANA_TTF_URL = "https://raw.githubusercontent.com/andrewgioia/mana/master/fonts/mana.ttf"
 MANA_CSS_URL = "https://raw.githubusercontent.com/andrewgioia/mana/master/css/mana.css"
@@ -204,6 +204,7 @@ DEFAULT_MANA_COLOR = MANA_COLORS["c"]
 # Rotate art series cards if their art_crop is portrait-shaped. Most are
 # painted in landscape but Scryfall stores them rotated; some are genuinely
 # portrait. Aspect-ratio detection picks the right ones.
+ROTATE_PORTRAIT_ART_SERIES = True
 from rotation_overrides import MANUAL_ROTATION_OVERRIDES  # noqa: F401 - see that file's docstring
 
 # Cards where Scryfall is currently serving the WRONG art entirely (not
@@ -220,26 +221,10 @@ MANUAL_SKIP_IDS = {
     "1f0b6b31",  # Spider-Man Noir (OM1) - Scryfall serves Kroble, Envoy of the Bog's art instead
 }
 
-# Render each art onto a full-screen canvas at TARGET_RESOLUTION with the
-# empty space filled per FILL_STYLE. Removes the need for Windows
-# "Stretch" (which distorts) or "Fit" (which letterboxes).
-RENDER_TO_CANVAS = True
-TARGET_RESOLUTION = (3840, 2160)   # width, height. 4K 16:9.
-
-# Background fill mode:
-#   "blur"   - stretched + heavily blurred copy of the art (atmospheric)
-#   "color"  - solid average color of the art
-#   "black"  - solid black letterbox
-FILL_STYLE = "blur"
-
-# Tuning knobs for FILL_STYLE = "blur"
+# Tuning for the "blur" background (the host composes backgrounds live -
+# see render_to_canvas; which background is an Appearance setting).
 BLUR_RADIUS = 60                   # higher = more blur
 BACKGROUND_BRIGHTNESS = 0.55       # 1.0 = no darkening, 0.0 = pure black
-
-# Push the bottom-right overlay this many pixels above the bottom edge so
-# it sits above the Windows taskbar. 130 clears a 4K taskbar at 200% display
-# scaling. Drop to ~50 if you auto-hide your taskbar or run a side dock.
-TASKBAR_CLEARANCE_PX = 130
 
 # Remove any files in IMAGES_DIR that aren't in the current expected set.
 # Useful if you change SKIP_LAYOUTS or upgrade the script. Leave False if
@@ -326,6 +311,29 @@ def card_should_skip(card):
     return False
 
 
+def _frame_info(card, face=None):
+    """What a drawn card frame needs (colors, type, frame era, border) -
+    stored with each wallpaper so frames can be added without re-rendering."""
+    face = face or {}
+    colors = face.get("colors")
+    if colors is None:
+        colors = card.get("colors")
+    if colors is None:  # e.g. some art series - fall back to identity
+        colors = card.get("color_identity") or []
+    return {
+        "colors": list(colors),
+        "type_line": face.get("type_line") or card.get("type_line") or "",
+        "frame": card.get("frame") or "",
+        "frame_effects": list(card.get("frame_effects") or []),
+        "border_color": card.get("border_color") or "",
+    }
+
+
+# Fields from an image target that are stored inside the wallpaper file.
+CARD_INFO_KEYS = ("name", "artist", "set", "rarity", "mana_cost",
+                  "colors", "type_line", "frame", "frame_effects", "border_color")
+
+
 def image_targets(card):
     """Return list of dicts describing each art image to download.
 
@@ -375,6 +383,7 @@ def image_targets(card):
                 "set": card.get("set", "") or "",
                 "rarity": card.get("rarity", "") or "",
                 "mana_cost": card.get("mana_cost", "") or "",
+                **_frame_info(card),
             })
     elif "card_faces" in card:
         # Double-faced, split, transform, modal-DFC, meld, etc.
@@ -401,6 +410,7 @@ def image_targets(card):
                     "set": card.get("set", "") or "",
                     "rarity": card.get("rarity", "") or "",
                     "mana_cost": face.get("mana_cost", "") or card.get("mana_cost", "") or "",
+                    **_frame_info(card, face),
                 })
     return targets
 
@@ -952,7 +962,7 @@ def get_scryfall_raster_icon(set_code, rarity, size):
     solid = Image.new("RGBA", alpha.size, color[:3] + (255,))
     solid.putalpha(alpha)
 
-    # Tightly crop to the actual ink so the layout math in add_overlay
+    # Tightly crop to the actual ink so the layout math in draw_overlay
     # (which treats a raster icon's bbox as (0, 0, w, h)) is accurate.
     bbox = alpha.getbbox()
     if bbox:
@@ -983,7 +993,7 @@ def get_set_icon_content(set_code, rarity, size):
       {"kind": "raster", "image": PIL.Image}        - paste as image
       None                                          - nothing available
     """
-    if not ADD_SET_ICON or not HAS_PIL or not set_code:
+    if not HAS_PIL or not set_code:
         return None
 
     keyrune_map = _load_keyrune_map()
@@ -1010,8 +1020,7 @@ def get_set_icon_content(set_code, rarity, size):
 def _overlay_font_sizes(width, height):
     """Name/artist/glyph point sizes for a canvas of the given dimensions.
     Factored out so main() can pre-warm the Keyrune font cache for
-    exactly the size the download threads will ask for (see the
-    pre-warm step in main() for why that matters)."""
+    exactly the size the download threads will ask for."""
     base = min(width, height)
     name_size = max(14, min(60, base // 40))
     artist_size = max(12, int(name_size * 0.75))
@@ -1019,195 +1028,279 @@ def _overlay_font_sizes(width, height):
     return name_size, artist_size, glyph_size
 
 
-def add_overlay(img, name, artist, set_code=None, rarity=None, mana_cost=None):
-    """Draw card name (line 1) and artist + set symbol (line 2) in the
-    lower-right corner, and (if ADD_MANA_COST) the mana cost as real MTG
-    pips in the top-right corner."""
-    if not HAS_PIL or not name:
+# --- Card info stored inside each wallpaper ---------------------------------
+#
+# Wallpapers are saved clean (no text), with the card's details in the
+# JPEG's comment segment; the host draws the overlay live (draw_overlay)
+# at each monitor's own resolution and with the user's Appearance
+# settings. Files without this comment are older renders with the overlay
+# burned in - shown as they are, and re-rendered in place by main().
+
+CARD_INFO_PREFIX = b"MTGW "
+
+
+def encode_card_info(info):
+    return CARD_INFO_PREFIX + json.dumps(info, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def card_info_from_image(img):
+    """The card info dict stored in an opened image, or None."""
+    comment = img.info.get("comment")
+    if isinstance(comment, str):
+        comment = comment.encode("latin-1", "ignore")
+    if not isinstance(comment, bytes) or not comment.startswith(CARD_INFO_PREFIX):
+        return None
+    try:
+        info = json.loads(comment[len(CARD_INFO_PREFIX):].decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def read_card_info(path):
+    """Card info from a wallpaper file (reads only the header), or None."""
+    try:
+        with Image.open(path) as img:
+            return card_info_from_image(img)
+    except Exception:
+        return None
+
+
+def parse_schema(v):
+    """'MAJOR.MINOR' (or a bare int, for state.json files written before
+    this format existed) -> comparable (major, minor) tuple."""
+    if isinstance(v, (int, float)):
+        return (int(v), 0)
+    try:
+        parts = str(v).split(".")
+        return (int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
+    except (ValueError, IndexError, AttributeError):
+        return (0, 0)
+
+
+def is_current_render(path):
+    info = read_card_info(path)
+    return info is not None and parse_schema(info.get("schema")) >= parse_schema(RENDER_SCHEMA)
+
+
+# --- Drawing the overlay -----------------------------------------------------
+#
+# Each element is rendered as a small RGBA "tile" (shadow included) along
+# with its ink box inside the tile, and laid out by ink - fonts pad their
+# glyphs differently above and below, so boxes alone don't line up.
+
+OVERLAY_DEFAULTS = {
+    "name": True,                    # card name
+    "artist": True,                  # "- Artist"
+    "set_symbol": True,              # set symbol, tinted by rarity
+    "mana_cost": True,               # mana cost as pips
+    "caption_corner": "bottom-right",  # name + artist/set block
+    "mana_corner": "top-right",
+    "scale": 1.0,                    # text/symbol size multiplier
+    "margin": 1.0,                   # distance-from-edge multiplier
+    "background": "blur",            # around the art: "blur", "color" or "black"
+}
+OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
+
+
+def _text_tile(text, font, fill=(255, 255, 255, 235), pad=3):
+    l, t, r, b = font.getbbox(text)
+    tile = Image.new("RGBA", (r - l + 2 * pad, b - t + 2 * pad), (0, 0, 0, 0))
+    _draw_text_with_shadow(ImageDraw.Draw(tile), (pad - l, pad - t), text, font, fill=fill)
+    return tile, (pad, pad, pad + r - l, pad + b - t)
+
+
+def _image_tile(image, pad=3, shadow_alpha=200, offsets=((-1, 0), (1, 0), (0, -1), (0, 1), (2, 2), (1, 1))):
+    tile = Image.new("RGBA", (image.width + 2 * pad, image.height + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", image.size, (0, 0, 0, shadow_alpha))
+    shadow.putalpha(image.getchannel("A").point(lambda a: min(a, shadow_alpha)))
+    for dx, dy in offsets:
+        tile.alpha_composite(shadow, (pad + dx, pad + dy))
+    tile.alpha_composite(image, (pad, pad))
+    return tile, (pad, pad, pad + image.width, pad + image.height)
+
+
+def _flatten(placements):
+    """placements: [(tile, ink, ink_x, ink_y)] - where each tile's ink box
+    should land. Returns one (tile, ink) covering them all."""
+    origins = [(round(ix - ink[0]), round(iy - ink[1])) for tile, ink, ix, iy in placements]
+    min_x = min(ox for ox, _ in origins)
+    min_y = min(oy for _, oy in origins)
+    max_x = max(ox + p[0].width for (ox, _), p in zip(origins, placements))
+    max_y = max(oy + p[0].height for (_, oy), p in zip(origins, placements))
+    out = Image.new("RGBA", (max_x - min_x, max_y - min_y), (0, 0, 0, 0))
+    for (ox, oy), (tile, _, _, _) in zip(origins, placements):
+        out.alpha_composite(tile, (ox - min_x, oy - min_y))
+    inks = [(ox + ink[0] - min_x, oy + ink[1] - min_y, ox + ink[2] - min_x, oy + ink[3] - min_y)
+            for (ox, oy), (_, ink, _, _) in zip(origins, placements)]
+    return out, (min(i[0] for i in inks), min(i[1] for i in inks), max(i[2] for i in inks), max(i[3] for i in inks))
+
+
+def _row(items, gap, nudges=None):
+    """Left to right, each element's ink centered on one line."""
+    placements, x = [], 0
+    for i, (tile, ink) in enumerate(items):
+        w, h = ink[2] - ink[0], ink[3] - ink[1]
+        placements.append((tile, ink, x, -h / 2 + (nudges or {}).get(i, 0)))
+        x += w + gap
+    return _flatten(placements)
+
+
+def _column(items, gap, align_right):
+    """Top to bottom, ink-to-ink gap, aligned on the left or right edge."""
+    width = max(ink[2] - ink[0] for _, ink in items)
+    placements, y = [], 0
+    for tile, ink in items:
+        w, h = ink[2] - ink[0], ink[3] - ink[1]
+        placements.append((tile, ink, width - w if align_right else 0, y))
+        y += h + gap
+    return _flatten(placements)
+
+
+def overlay_style(style):
+    """Fills in defaults and sanitizes a style dict (it comes from a
+    hand-editable config file)."""
+    s = {**OVERLAY_DEFAULTS, **(style or {})}
+    if s["background"] not in BACKGROUNDS:
+        s["background"] = OVERLAY_DEFAULTS["background"]
+    for corner in ("caption_corner", "mana_corner"):
+        if s[corner] not in OVERLAY_CORNERS:
+            s[corner] = OVERLAY_DEFAULTS[corner]
+    for key, lo, hi in (("scale", 0.25, 4.0), ("margin", 0.0, 10.0)):
+        try:
+            s[key] = min(hi, max(lo, float(s[key])))
+        except (TypeError, ValueError):
+            s[key] = OVERLAY_DEFAULTS[key]
+    return s
+
+
+def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
+    """Draws a card's name, artist + set symbol, and mana cost onto img
+    (returns a new RGB image). info: the dict stored in the wallpaper
+    (card_info_from_image). style: OVERLAY_DEFAULTS keys. insets: extra
+    space to keep clear on (left, top, right, bottom) - the taskbar."""
+    img = img.convert("RGB") if img.mode != "RGB" else img.copy()
+    if not HAS_PIL or not info:
         return img
+    s = overlay_style(style)
+    w, h = img.size
+    base_name, base_artist, _ = _overlay_font_sizes(w, h)
+    name_size = max(8, round(base_name * s["scale"]))
+    artist_size = max(7, round(base_artist * s["scale"]))
+    mx, my = round(max(12, w // 70) * s["margin"]), round(max(12, h // 70) * s["margin"])
+    left, top = insets[0] + mx, insets[1] + my
+    right, bottom = w - insets[2] - mx, h - insets[3] - my
 
-    # Make sure we can draw RGBA shadows on top of an RGB JPEG.
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+    blocks = {}  # corner -> [(tile, ink)], from the edge inward
 
-    # Font sizes scale with the smaller image dimension so they read at any res.
-    # Cap is generous so the text stays readable on 4K canvases.
-    name_size, artist_size, _ = _overlay_font_sizes(img.width, img.height)
+    rows = []
+    name = info.get("name") or ""
+    if s["name"] and name:
+        rows.append(_text_tile(name, _get_font(name_size)))
+    parts, nudges = [], {}
+    artist = info.get("artist") or ""
+    if s["artist"] and artist:
+        parts.append(_text_tile(f"- {artist}", _get_font(artist_size)))
+    if s["set_symbol"] and info.get("set"):
+        rarity = info.get("rarity") or "common"
+        icon = get_set_icon_content(info["set"], rarity, int(artist_size * SET_ICON_SCALE))
+        if icon and icon["kind"] == "glyph":
+            parts.append(_text_tile(icon["char"], icon["font"],
+                                    fill=RARITY_COLORS.get(rarity.lower(), DEFAULT_RARITY_COLOR)))
+            nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
+        elif icon:
+            parts.append(_image_tile(icon["image"], shadow_alpha=220))
+            nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
+    if parts:
+        rows.append(_row(parts, max(SET_ICON_GAP_MIN_PX, artist_size // 3), nudges))
+    if rows:
+        caption = _column(rows, max(2, round(NAME_ARTIST_GAP_PX * s["scale"])),
+                          align_right=s["caption_corner"].endswith("right"))
+        blocks.setdefault(s["caption_corner"], []).append(caption)
 
-    font_name = _get_font(name_size)
-    font_artist = _get_font(artist_size)
-
-    margin_x = max(12, img.width // 70)
-    margin_y = max(TASKBAR_CLEARANCE_PX, img.height // 70)
-
-    if ADD_MANA_COST and mana_cost:
-        pip_size = max(10, int(name_size * MANA_PIP_SCALE))
-        pip_row = render_mana_cost_row(mana_cost, pip_size)
-        if pip_row:
-            top_margin = max(12, img.height // 70)
-            row_x = img.width - pip_row.width - margin_x
-            # A subtle shadow copy under the row so it reads against light
-            # art too, same spirit as the text shadow elsewhere (just a
-            # flat dark silhouette rather than per-pixel offset blur).
-            shadow = Image.new("RGBA", pip_row.size, (0, 0, 0, 160))
-            shadow.putalpha(pip_row.split()[-1].point(lambda a: min(a, 160)))
-            for dx, dy in ((2, 2), (1, 1)):
-                overlay.paste(shadow, (row_x + dx, top_margin + dy), shadow)
-            overlay.paste(pip_row, (row_x, top_margin), pip_row)
-
-    artist_text = f"- {artist}" if artist else ""
-
-    # Measure full ink bbox (not just width/height) - needed to center the
-    # glyph and text properly, since an icon font's glyphs don't sit at the
-    # same vertical offset within their line as a text font's do.
-    def text_bbox(text, font):
-        return draw.textbbox((0, 0), text, font=font)  # (left, top, right, bottom)
-
-    def text_size(text, font):
-        l, t, r, b = text_bbox(text, font)
-        return r - l, b - t
-
-    name_w, name_h = text_size(name, font_name)
-    artist_bbox = text_bbox(artist_text, font_artist) if artist_text else (0, 0, 0, 0)
-    artist_w, artist_h = artist_bbox[2] - artist_bbox[0], artist_bbox[3] - artist_bbox[1]
-
-    # Set symbol goes at the very end of the artist line, so it needs to be
-    # folded into that line's width before we right-align it. Two possible
-    # "kinds" here (see get_set_icon_content): a Keyrune font glyph, drawn
-    # as text, or a rasterized Scryfall SVG (fallback for sets Keyrune
-    # hasn't added yet), pasted as an image. icon_bbox unifies them for
-    # the layout math below - a raster icon is already tightly cropped to
-    # its own ink, so its bbox is just (0, 0, w, h).
-    icon_content = get_set_icon_content(set_code, rarity, int(artist_size * SET_ICON_SCALE)) if artist_text else None
-    if icon_content and icon_content["kind"] == "glyph":
-        icon_bbox = text_bbox(icon_content["char"], icon_content["font"])
-    elif icon_content and icon_content["kind"] == "raster":
-        icon_bbox = (0, 0, icon_content["image"].width, icon_content["image"].height)
-    else:
-        icon_bbox = (0, 0, 0, 0)
-    icon_w, icon_h = icon_bbox[2] - icon_bbox[0], icon_bbox[3] - icon_bbox[1]
-    icon_gap = max(SET_ICON_GAP_MIN_PX, artist_size // 3) if icon_content else 0
-    artist_line_w = artist_w + icon_gap + icon_w
-
-    # Everything below is placed by its actual ink bounds, not by raw line
-    # height - fonts pad differently above/below their visible glyphs, and
-    # stacking by height alone (the old approach) let the artist row creep
-    # up into the name line whenever a tall glyph (or just a different
-    # font) inflated the assumed row height beyond what was accounted for
-    # in name_y's naive "artist_y - name_h - gap" math.
-    name_x = img.width - name_w - margin_x
-    artist_x = img.width - artist_line_w - margin_x
-
-    if artist_text:
-        # Anchor the row so its tallest element's ink-bottom sits exactly
-        # margin_y above the canvas edge, then center every element's ink
-        # on that row's vertical middle.
-        row_ink_h = max(artist_h, icon_h)
-        row_ink_bottom = img.height - margin_y
-        row_ink_top = row_ink_bottom - row_ink_h
-        row_center = (row_ink_top + row_ink_bottom) / 2
-        text_y = row_center - (artist_bbox[1] + artist_bbox[3]) / 2
-
-        # Name sits NAME_ARTIST_GAP_PX above the row's ink top, using
-        # name's own ink bounds - not an assumed box edge - as what that
-        # gap is measured from.
-        name_bbox = text_bbox(name, font_name)
-        name_ink_bottom = row_ink_top - NAME_ARTIST_GAP_PX
-        name_y = name_ink_bottom - name_bbox[3]
-
-        _draw_text_with_shadow(draw, (name_x, round(name_y)), name, font_name)
-        _draw_text_with_shadow(draw, (artist_x, round(text_y)), artist_text, font_artist)
-        if icon_content:
-            icon_color = RARITY_COLORS.get((rarity or "common").lower(), DEFAULT_RARITY_COLOR)
-            icon_x = img.width - icon_w - margin_x
-            icon_y = row_center - (icon_bbox[1] + icon_bbox[3]) / 2 + SET_ICON_Y_NUDGE_PX
-            if icon_content["kind"] == "glyph":
-                _draw_text_with_shadow(draw, (icon_x, round(icon_y)), icon_content["char"],
-                                        icon_content["font"], fill=icon_color)
+    if s["mana_cost"] and info.get("mana_cost"):
+        pips = render_mana_cost_row(info["mana_cost"], max(10, int(name_size * MANA_PIP_SCALE)))
+        if pips:
+            mana = _image_tile(pips, shadow_alpha=160, offsets=((2, 2), (1, 1)))
+            if s["mana_corner"].startswith("top"):
+                blocks.setdefault(s["mana_corner"], []).insert(0, mana)  # top: mana at the edge
             else:
-                # Raster icon: paste a soft dark shadow copy first (same
-                # small-offset style as _draw_text_with_shadow uses for
-                # text) so it reads consistently against any art behind it.
-                icon_img = icon_content["image"]
-                shadow_img = Image.new("RGBA", icon_img.size, (0, 0, 0, 220))
-                shadow_img.putalpha(icon_img.split()[-1])
-                ix, iy = round(icon_x), round(icon_y)
-                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (2, 2), (1, 1)):
-                    overlay.paste(shadow_img, (ix + dx, iy + dy), shadow_img)
-                overlay.paste(icon_img, (ix, iy), icon_img)
-    else:
-        # No artist line - just anchor the name's own ink-bottom to margin_y.
-        name_bbox = text_bbox(name, font_name)
-        name_y = (img.height - margin_y) - name_bbox[3]
-        _draw_text_with_shadow(draw, (name_x, round(name_y)), name, font_name)
+                blocks.setdefault(s["mana_corner"], []).append(mana)     # bottom: above the caption
 
-    composited = Image.alpha_composite(img.convert("RGBA"), overlay)
-    return composited.convert("RGB")
+    gap = max(4, name_size // 2)
+    for corner, items in blocks.items():
+        cursor = bottom if corner.startswith("bottom") else top
+        for tile, ink in items:
+            iw, ih = ink[2] - ink[0], ink[3] - ink[1]
+            x = right - iw if corner.endswith("right") else left
+            if corner.startswith("bottom"):
+                y = cursor - ih
+                cursor = y - gap
+            else:
+                y = cursor
+                cursor = y + ih + gap
+            img.paste(tile, (round(x - ink[0]), round(y - ink[1])), tile)
+    return img
+
+
+BACKGROUNDS = ("blur", "color", "black")
 
 
 def render_to_canvas(art, target_size, fill_style):
-    """Place art centered on a TARGET_RESOLUTION canvas with a chosen fill."""
+    """Art centered on a target_size canvas, the space around it filled:
+    "blur" (a stretched, heavily blurred, darkened copy of the art),
+    "color" (the art's average color) or "black". The blur runs at 1/8
+    scale and is scaled back up - indistinguishable at this blur radius,
+    and fast enough to do every time a card is shown."""
     canvas_w, canvas_h = target_size
+    art = art.convert("RGB") if art.mode != "RGB" else art
 
-    # ---- Background layer ----
     if fill_style == "blur":
-        # Scale art to canvas size (will distort, but it gets blurred so it
-        # doesn't matter), then blur heavily. Darken slightly so the sharp
-        # foreground stands out.
-        bg = art.resize(target_size, Image.LANCZOS)
-        bg = bg.filter(ImageFilter.GaussianBlur(radius=BLUR_RADIUS))
+        small = art.resize((max(1, canvas_w // 8), max(1, canvas_h // 8)), Image.BILINEAR)
+        small = small.filter(ImageFilter.GaussianBlur(radius=BLUR_RADIUS / 8))
         if BACKGROUND_BRIGHTNESS != 1.0:
-            bg = ImageEnhance.Brightness(bg).enhance(BACKGROUND_BRIGHTNESS)
+            small = ImageEnhance.Brightness(small).enhance(BACKGROUND_BRIGHTNESS)
+        bg = small.resize(target_size, Image.BICUBIC)
     elif fill_style == "color":
-        small = art.resize((1, 1), Image.LANCZOS)
-        avg = small.getpixel((0, 0))
-        if isinstance(avg, int):
-            avg = (avg, avg, avg)
+        avg = art.resize((1, 1), Image.BOX).getpixel((0, 0))
         bg = Image.new("RGB", target_size, tuple(avg[:3]))
-    else:  # "black"
+    else:
         bg = Image.new("RGB", target_size, (0, 0, 0))
 
-    if bg.mode != "RGB":
-        bg = bg.convert("RGB")
-
-    # ---- Foreground: scale art to fit the canvas, preserving aspect ----
-    art_w, art_h = art.size
-    scale = min(canvas_w / art_w, canvas_h / art_h)
-    new_w = max(1, int(round(art_w * scale)))
-    new_h = max(1, int(round(art_h * scale)))
+    scale = min(canvas_w / art.width, canvas_h / art.height)
+    new_w, new_h = max(1, round(art.width * scale)), max(1, round(art.height * scale))
     fg = art.resize((new_w, new_h), Image.LANCZOS)
-    if fg.mode != "RGB":
-        fg = fg.convert("RGB")
-
-    paste_x = (canvas_w - new_w) // 2
-    paste_y = (canvas_h - new_h) // 2
-    bg.paste(fg, (paste_x, paste_y))
+    bg.paste(fg, ((canvas_w - new_w) // 2, (canvas_h - new_h) // 2))
     return bg
 
 
-def process_image_bytes(content, *, rotate_if_portrait, name, artist, set_code=None, rarity=None, manual_rotation_degrees=0, mana_cost=None, target_size=None):
-    """Apply rotation, canvas render, and overlay; return JPEG bytes.
-    target_size overrides TARGET_RESOLUTION (streaming mode renders at the
-    monitor's own size rather than a fixed 4K canvas)."""
+def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
+    """The full wallpaper for one monitor: background + art + overlay."""
+    s = overlay_style(style)
+    return draw_overlay(render_to_canvas(art, tuple(size), s["background"]), info, s, insets)
+
+
+def process_image_bytes(content, target):
+    """Rotation fixes only; returns JPEG bytes of the card's art with its
+    details stored in the file (card_info_from_image). No canvas, no text:
+    the host composes the background and overlay live (compose_wallpaper),
+    so appearance changes never need a re-render. target: an image_targets
+    entry."""
     if not HAS_PIL:
         return content
     try:
         img = Image.open(io.BytesIO(content))
-        if manual_rotation_degrees:
+        if target.get("manual_rotation"):
             # A known, verified fix for a specific mis-oriented source
             # image - takes precedence over the aspect-ratio guess below,
             # since we already know the actual answer for this card.
-            img = img.rotate(-manual_rotation_degrees, expand=True)
-        elif rotate_if_portrait and img.height > img.width:
+            img = img.rotate(-target["manual_rotation"], expand=True)
+        elif target.get("rotate_if_portrait") and img.height > img.width:
             img = img.rotate(-90, expand=True)
-        if RENDER_TO_CANVAS:
-            img = render_to_canvas(img, tuple(target_size or TARGET_RESOLUTION), FILL_STYLE)
-        if ADD_TEXT_OVERLAY:
-            img = add_overlay(img, name, artist, set_code=set_code, rarity=rarity, mana_cost=mana_cost)
+        info = {"schema": RENDER_SCHEMA, **{k: target.get(k) or ("" if k not in ("colors", "frame_effects") else [])
+                                            for k in CARD_INFO_KEYS}}
         buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="JPEG", quality=92)
+        img.convert("RGB").save(buf, format="JPEG", quality=94, comment=encode_card_info(info))
         return buf.getvalue()
     except Exception as exc:
         # Raise rather than save the raw bytes: if Pillow can't read it, it
@@ -1264,7 +1357,8 @@ def download_bulk_json(bulk_info, dest):
 def download_image(target, session):
     filename = target["filename"]
     dest = IMAGES_DIR / filename
-    if dest.exists() and dest.stat().st_size > 1000:
+    # "replace": an older render being re-rendered in place (see main()).
+    if not target.get("replace") and dest.exists() and dest.stat().st_size > 1000:
         return filename, "skipped", None
 
     try:
@@ -1279,16 +1373,7 @@ def download_image(target, session):
         if content_type and not content_type.lower().startswith("image/"):
             return filename, "error", f"not an image ({content_type.split(';')[0]})"
 
-        content = process_image_bytes(
-            r.content,
-            rotate_if_portrait=target["rotate_if_portrait"],
-            name=target["name"],
-            artist=target["artist"],
-            set_code=target.get("set"),
-            rarity=target.get("rarity"),
-            manual_rotation_degrees=target.get("manual_rotation", 0),
-            mana_cost=target.get("mana_cost"),
-        )
+        content = process_image_bytes(r.content, target)
 
         tmp = dest.with_suffix(dest.suffix + ".tmp")
         with open(tmp, "wb") as f:
@@ -1329,28 +1414,7 @@ def main():
     logging.info("MTG Wallpaper Downloader starting")
     logging.info("Output: %s", IMAGES_DIR)
     logging.info("Bulk type: %s", BULK_TYPE)
-    if RENDER_TO_CANVAS:
-        logging.info("Canvas: %dx%d, fill=%s", TARGET_RESOLUTION[0], TARGET_RESOLUTION[1], FILL_STYLE)
-
-    # Pre-warm the set-icon assets here, single-threaded, before the
-    # ThreadPoolExecutor below starts hammering them concurrently. Every
-    # card renders at the same TARGET_RESOLUTION, so every thread asks
-    # _get_keyrune_font() for the exact same point size - without this,
-    # the first several concurrent cards would race to download/parse
-    # keyrune.ttf/css and build the parent-set map at once, and a losing
-    # thread's transient failure used to get cached as a permanent miss
-    # for the rest of the run (fixed too, but this avoids relying on that).
-    if ADD_SET_ICON and HAS_PIL:
-        _, _, glyph_size = _overlay_font_sizes(*TARGET_RESOLUTION)
-        _load_keyrune_map()
-        _get_keyrune_font(glyph_size)
-        _load_scryfall_set_info()
-
-    if ADD_MANA_COST and HAS_PIL:
-        name_size, _, _ = _overlay_font_sizes(*TARGET_RESOLUTION)
-        pip_size = max(10, int(name_size * MANA_PIP_SCALE))
-        render_mana_pip("w", pip_size)    # warms the simple-glyph font size
-        render_mana_pip("wu", pip_size)   # warms the smaller split-glyph font size
+    logging.info("Saving art only - the host draws backgrounds and overlays live")
 
     state = load_state()
 
@@ -1390,52 +1454,18 @@ def main():
     if not HAS_PIL:
         logging.warning("Pillow not installed - canvas/rotation/overlay disabled. Run: pip install Pillow")
 
-    # Schema version as "MAJOR.MINOR". Bump MAJOR for changes that alter
-    # rendered pixels broadly (canvas layout, overlay redesign); bump
-    # MINOR for smaller/targeted fixes (a bugfix affecting some cards, a
-    # new fallback rule, an alignment tweak). Either component triggers
-    # the same wipe-and-redownload below - the major/minor distinction is
-    # about signaling how big a change was, not about doing a lighter
-    # migration for minor ones, since there's no cheap way to know which
-    # specific cached files a given fix actually touched. Feel free to
-    # bump this yourself whenever a change affects rendered output - no
-    # need to ask first; going from e.g. "5.1" to "5.2" for a small fix or
-    # "5.x" to "6.0" for a bigger one are both fine judgment calls.
-    SCHEMA_VERSION = "6.1"
-
-    def _parse_schema(v):
-        """'MAJOR.MINOR' (or a bare int, for state.json files written
-        before this format existed) -> comparable (major, minor) tuple."""
-        if isinstance(v, (int, float)):
-            return (int(v), 0)
-        try:
-            parts = str(v).split(".")
-            return (int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
-        except (ValueError, IndexError):
-            return (0, 0)
-
+    # A render-schema change (RENDER_SCHEMA) re-renders existing files in
+    # place rather than deleting them first, so the slideshow never runs
+    # dry mid-migration: each file records the schema it was rendered with,
+    # and while a migration is pending, files from an older schema (or
+    # with no record - the old burned-in-overlay renders) are queued for
+    # replacement after the brand-new cards.
     stored_schema = state.get("schema_version", "0.0")
-    if _parse_schema(stored_schema) < _parse_schema(SCHEMA_VERSION):
-        logging.info("Schema v%s -> v%s migration", stored_schema, SCHEMA_VERSION)
-
-        # Wipe every currently-expected file so it gets re-downloaded and
-        # re-rendered with whatever changed in this version.
-        expected = set()
-        for card in cards:
-            for tgt in image_targets(card):
-                expected.add(tgt["filename"])
-        wiped = 0
-        for fp in IMAGES_DIR.glob("*.jpg"):
-            if fp.name in expected:
-                try:
-                    fp.unlink()
-                    wiped += 1
-                except Exception as exc:
-                    logging.warning("Could not remove %s: %s", fp.name, exc)
-        if wiped:
-            logging.info("Migration: wiped %d managed files for re-render (schema v%s)", wiped, SCHEMA_VERSION)
-
-        state["schema_version"] = SCHEMA_VERSION
+    if parse_schema(stored_schema) < parse_schema(RENDER_SCHEMA):
+        logging.info("Render schema v%s -> v%s: existing wallpapers will be re-rendered in place",
+                     stored_schema, RENDER_SCHEMA)
+        state["schema_version"] = RENDER_SCHEMA
+        state["rerender_pending"] = True
         save_state(state)
 
     # Remove any cached files for cards the current skip rules now exclude
@@ -1521,7 +1551,8 @@ def main():
     if printed_name_removed:
         logging.info("Removed %d file(s) with a printed_name to pick up the display-name fix", printed_name_removed)
 
-    todo = []
+    todo, rerenders = [], []
+    rerender_pending = state.get("rerender_pending", False)
     expected_files = set()
     for card in cards:
         for tgt in image_targets(card):
@@ -1529,10 +1560,14 @@ def main():
             dest = IMAGES_DIR / tgt["filename"]
             if not dest.exists() or dest.stat().st_size < 1000:
                 todo.append(tgt)
+            elif rerender_pending and not is_current_render(dest):
+                rerenders.append({**tgt, "replace": True})
+    todo += rerenders  # new cards first
 
-    logging.info("Pending downloads: %d", len(todo))
+    logging.info("Pending downloads: %d (%d of them re-rendering existing wallpapers)", len(todo), len(rerenders))
     if not todo:
         logging.info("All caught up. Nothing to do.")
+        state.pop("rerender_pending", None)
     else:
         session = requests.Session()
         successes = skipped = errors = 0
@@ -1560,6 +1595,8 @@ def main():
         logging.info("Complete: %d downloaded, %d skipped, %d errors in %.1fs",
                      successes, skipped, errors, time.time() - started)
         state["last_total"] = successes + skipped
+        if errors == 0:
+            state.pop("rerender_pending", None)  # otherwise the next run picks up the rest
 
     if CLEANUP_ORPHANS:
         actual = {p.name for p in IMAGES_DIR.iterdir() if p.is_file() and p.suffix.lower() == ".jpg"}

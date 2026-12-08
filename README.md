@@ -5,9 +5,11 @@ different card on every monitor, cross-fading on a timer - with your RGB
 lighting (Razer, Corsair, Lian Li, RAM, motherboard...) following the
 colors of the card on screen.
 
-- **Every card art Scryfall has**, rendered full-screen with the card name,
-  artist, set symbol and mana cost - either streamed on demand (~300 MB)
-  or as a full local library.
+- **Every card art Scryfall has**, full-screen with the card name, artist,
+  set symbol and mana cost - either streamed on demand (~300 MB) or as a
+  full local library. What's shown, where, how big, and the background
+  around the art are all adjustable live from the tray (*Appearance...*),
+  and the text stays clear of your taskbar on every monitor.
 - **One card per monitor**, behind your desktop icons. Monitors change
   together or in a cascade; **double-faced cards** show their front on one
   monitor and their back on the next. Plugging in, unplugging or
@@ -56,6 +58,7 @@ Everything is in the tray icon's right-click menu:
 | RGB sync | Turns lighting sync on/off. Off hands your lights back to Synapse / iCUE / L-Connect |
 | Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
 | Show a card... | Search for any card and show it on all monitors or one |
+| Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge, and the background (blurred art, solid color or black) - with a live preview |
 | Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |
 | Skip to next card | Advances every monitor now |
 | Set up OpenRGB... | Shown until OpenRGB is set up |
@@ -125,12 +128,13 @@ don't report their previous state.
 | | Streaming (default) | Full library |
 | --- | --- | --- |
 | Disk | ~300 MB cache (configurable) | Tens of GB |
-| Setup | Nothing to render | Several hours to render |
+| Setup | Nothing to download | A few hours to download |
 | Offline | Cycles what's cached | Everything available |
 | Updates | Always current - fetched from Scryfall | Weekly refresh task |
 
-Streaming renders each card at your monitor's resolution with exactly the
-same look as the full library. `"stream_query"` limits it to any Scryfall
+Both store just each card's art (plus its name, artist, set and so on);
+the app composes the background and text for each monitor as it shows a
+card, so streaming looks exactly like the full library. `"stream_query"` limits it to any Scryfall
 search, e.g. `"set:dsk"` or `"t:dragon"`. Switch with `install.bat -Full` or
 `install.bat -Lightweight`.
 
@@ -177,6 +181,13 @@ the log says which line and the defaults are used.
 | `scryfall_target` | `"primary"` | `"all"` to show followed cards on every monitor |
 | `scryfall_ports` | `[8766, 18766, 28766, 38766]` | Local ports tried for the browser extension (must match `browser-extension/background.js`) |
 | `update_checks` | `true` | Look for updates every few hours |
+| `overlay_name` / `overlay_artist` / `overlay_set_symbol` / `overlay_mana_cost` | `true` | What's drawn over each card (tray -> *Appearance...* sets all the `overlay_` settings) |
+| `overlay_caption_corner` | `"bottom-right"` | Where the name and artist go: `"bottom-right"`, `"bottom-left"`, `"top-right"`, `"top-left"` |
+| `overlay_mana_corner` | `"top-right"` | Where the mana cost goes (same choices; in the same corner it sits next to the name) |
+| `overlay_scale` | `1.0` | Size of the text and symbols |
+| `overlay_margin` | `1.0` | Distance from the screen edge |
+| `overlay_background` | `"blur"` | Around the art: `"blur"`, `"color"` (its average color) or `"black"` |
+| `overlay_avoid_taskbar` | `true` | Keep the text clear of the taskbar |
 | `pin_strategy` | `"auto"` | Troubleshooting only - how windows are placed behind the desktop icons |
 
 ## Command line and automation

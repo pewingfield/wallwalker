@@ -103,7 +103,52 @@ DEFAULTS = {
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
     "openrgb_default_zone_size": 60,  # LEDs given to addressable zones left at 0 (0 = don't touch)
     "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
+    # Appearance (tray > Appearance...): drawn live over each card.
+    "overlay_name": True,
+    "overlay_artist": True,
+    "overlay_set_symbol": True,
+    "overlay_mana_cost": True,
+    "overlay_caption_corner": "bottom-right",  # bottom-right | bottom-left | top-right | top-left
+    "overlay_mana_corner": "top-right",
+    "overlay_scale": 1.0,        # size of text and symbols
+    "overlay_margin": 1.0,       # distance from the screen edge
+    "overlay_background": "blur",  # around the art: blur | color | black
+    "overlay_avoid_taskbar": True,
 }
+
+APPEARANCE_KEYS = tuple(k for k in DEFAULTS if k.startswith("overlay_"))
+
+
+def appearance_style(cfg):
+    """host_config.json's overlay_* settings as a mtg_wallpapers style dict."""
+    return {k[len("overlay_"):]: cfg.get(k, DEFAULTS[k]) for k in APPEARANCE_KEYS if k != "overlay_avoid_taskbar"}
+
+
+def taskbar_insets(monitor, cfg):
+    """(left, top, right, bottom) pixels the taskbar takes on this monitor:
+    the gap between the monitor and its work area, from list_monitors."""
+    work = monitor.get("work")
+    if not cfg.get("overlay_avoid_taskbar", True) or not work:
+        return (0, 0, 0, 0)
+    right, bottom = monitor["left"] + monitor["width"], monitor["top"] + monitor["height"]
+    return (max(0, work["left"] - monitor["left"]), max(0, work["top"] - monitor["top"]),
+            max(0, right - work["right"]), max(0, bottom - work["bottom"]))
+
+
+def render_for_screen(path, monitor, cfg):
+    """The image for one monitor: the card's art composed with the current
+    Appearance settings, or - for an older file with its overlay burned
+    in (no card info inside) - that image letterboxed as it is."""
+    from PIL import Image
+    import mtg_wallpapers
+
+    size = (monitor["width"], monitor["height"])
+    with Image.open(path) as img:
+        info = mtg_wallpapers.card_info_from_image(img)
+        img = img.convert("RGB")
+    if info is None:
+        return fit_to_screen(img, size)
+    return mtg_wallpapers.compose_wallpaper(img, size, info, appearance_style(cfg), taskbar_insets(monitor, cfg))
 
 
 def configure_rgb(rgb, cfg):
@@ -143,9 +188,14 @@ def read_config():
 
 
 def save_config_value(key, value, current_cfg):
-    """Persists one setting (the tray's RGB toggle) to host_config.json.
-    An unparsable file is backed up to host_config.json.bak first rather
-    than silently overwritten; current_cfg is written in its place."""
+    save_config_values({key: value}, current_cfg)
+
+
+def save_config_values(values, current_cfg):
+    """Persists settings changed from the tray to host_config.json, keeping
+    everything else in the file as it is. An unparsable file is backed up
+    to host_config.json.bak first rather than silently overwritten;
+    current_cfg is written in its place."""
     data = None
     if CONFIG_PATH.exists():
         text = CONFIG_PATH.read_text(encoding="utf-8-sig")
@@ -157,7 +207,7 @@ def save_config_value(key, value, current_cfg):
             log.warning("%s didn't parse - backed it up to %s before saving", CONFIG_PATH.name, backup.name)
     if data is None:
         data = dict(current_cfg)
-    data[key] = value
+    data.update(values)
     CONFIG_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1189,6 +1239,7 @@ def build_tray_icon(state):
             checked=lambda item: state["paused"] or state.get("held", lambda: False)(),
         ),
         pystray.MenuItem("Show a card...", lambda icon, item: UI_ACTIONS.put(("picker",))),
+        pystray.MenuItem("Appearance...", lambda icon, item: UI_ACTIONS.put(("appearance",))),
         pystray.MenuItem(
             "Follow Scryfall",
             lambda icon, item: UI_ACTIONS.put(("toggle_scryfall",)),
@@ -1323,10 +1374,7 @@ class StreamWorker:
     def update_monitors(self, monitors):
         """Called again when monitors come or go. Plain attribute swaps, so
         the worker thread sees either the old values or the new ones."""
-        self.monitor_count = len(monitors)
-        # Render at the largest monitor's size; fit_to_screen handles the rest.
-        biggest = max(monitors, key=lambda m: m["width"] * m["height"])
-        self.target_size = (biggest["width"], biggest["height"])
+        self.monitor_count = len(monitors)  # cards fetched per batch
 
     def start(self):
         self._thread.start()
@@ -1341,13 +1389,12 @@ class StreamWorker:
 
     def fetcher(self):
         cfg = self.get_cfg()
-        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""),
-               self.target_size)
+        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""))
         if key != self._fetcher_key:
             import stream
 
             make = self._factory or stream.StreamFetcher
-            self._fetcher = make(stream_cache_dir(cfg), target_size=self.target_size,
+            self._fetcher = make(stream_cache_dir(cfg),
                                  max_mb=cfg.get("stream_cache_mb", 300), query=cfg.get("stream_query", ""))
             self._fetcher_key = key
         return self._fetcher
@@ -1621,9 +1668,10 @@ def list_monitors(fallback=True):
         info = MONITORINFO()
         info.cbSize = ctypes.sizeof(MONITORINFO)
         if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
-            r = info.rcMonitor
+            r, wa = info.rcMonitor, info.rcWork
             monitors.append({"left": r.left, "top": r.top, "width": r.right - r.left,
-                             "height": r.bottom - r.top, "primary": bool(info.dwFlags & 1)})
+                             "height": r.bottom - r.top, "primary": bool(info.dwFlags & 1),
+                             "work": {"left": wa.left, "top": wa.top, "right": wa.right, "bottom": wa.bottom}})
         return True
 
     user32.EnumDisplayMonitors(None, None, user32.MONITORENUMPROC(callback), 0)
@@ -1902,6 +1950,7 @@ class MonitorWindow:
         self.current_img = None   # the image the current/last fade is heading to
         self.shown_img = None     # whatever frame is actually on screen right now
         self.photo = None
+        self.current_path = None
         self._fade_gen = 0
         self.pinned_parent = None  # desktop window it's a child of, set by pin_all
 
@@ -1956,10 +2005,7 @@ class MonitorWindow:
         return int(self.win.wm_frame(), 16)
 
     def _load(self, path):
-        from PIL import Image
-
-        with Image.open(path) as img:
-            return fit_to_screen(img.convert("RGB"), self.screen_size)
+        return render_for_screen(path, self.monitor, self.cfg)
 
     def _show(self, img):
         """Pastes into one reused PhotoImage rather than allocating a new
@@ -2023,9 +2069,15 @@ class MonitorWindow:
         except Exception:
             log.exception("Could not load %s", path)
             return
+        self.current_path = path
         self._crossfade_to(img)
         log.info("Monitor %d: %s", self.index, path.name)
         self.push_current_color()
+
+    def refresh(self):
+        """Redraw the current card (Appearance settings or the taskbar changed)."""
+        if self.current_path is not None and Path(self.current_path).exists():
+            self.show(Path(self.current_path))
 
     def push_current_color(self):
         if self.is_primary and self.current_img is not None:
@@ -2165,6 +2217,162 @@ class CardPicker:
 # main
 # ---------------------------------------------------------------------------
 
+CORNER_LABELS = {"bottom-right": "Bottom right", "bottom-left": "Bottom left",
+                 "top-right": "Top right", "top-left": "Top left"}
+BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Black"}
+
+
+class AppearanceWindow:
+    """Tray > "Appearance...": what's drawn over each card and where, with
+    a live preview of the primary monitor's current card. Apply saves to
+    host_config.json and redraws every monitor."""
+
+    PREVIEW_WIDTH = 560
+
+    def __init__(self, root, get_cfg, on_apply, preview):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.get_cfg = get_cfg
+        self.on_apply = on_apply
+        self.preview_source = preview  # () -> (path, monitor) of the primary's current card
+        self._pending = None
+        self._photo = None
+
+        top = self.top = tk.Toplevel(root)
+        top.title("Appearance - MTG Wallpapers")
+        top.attributes("-topmost", True)
+        top.resizable(False, False)
+
+        self.vars = {}
+        controls = ttk.Frame(top)
+        controls.grid(row=0, column=0, sticky="n", padx=8, pady=8)
+        row = 0
+        ttk.Label(controls, text="Show").grid(row=row, column=0, sticky="w")
+        for key, label in (("overlay_name", "Card name"), ("overlay_artist", "Artist"),
+                           ("overlay_set_symbol", "Set symbol"), ("overlay_mana_cost", "Mana cost")):
+            self.vars[key] = tk.BooleanVar()
+            ttk.Checkbutton(controls, text=label, variable=self.vars[key],
+                            command=self._changed).grid(row=row, column=1, sticky="w")
+            row += 1
+
+        def combo(key, label, choices):
+            nonlocal row
+            ttk.Label(controls, text=label).grid(row=row, column=0, sticky="w", pady=(6, 0))
+            box = ttk.Combobox(controls, state="readonly", width=16, values=list(choices.values()))
+            box.grid(row=row, column=1, sticky="w", pady=(6, 0))
+            box.bind("<<ComboboxSelected>>", lambda e: self._changed())
+            self.vars[key] = (box, choices)
+            row += 1
+
+        combo("overlay_caption_corner", "Name and artist", CORNER_LABELS)
+        combo("overlay_mana_corner", "Mana cost", CORNER_LABELS)
+        combo("overlay_background", "Background", BACKGROUND_LABELS)
+
+        def slider(key, label, lo, hi):
+            nonlocal row
+            ttk.Label(controls, text=label).grid(row=row, column=0, sticky="w", pady=(6, 0))
+            var = tk.IntVar()
+            frame = ttk.Frame(controls)
+            frame.grid(row=row, column=1, sticky="w", pady=(6, 0))
+            ttk.Scale(frame, from_=lo, to=hi, variable=var, length=140,
+                      command=lambda v: (var.set(round(float(v) / 5) * 5), self._changed())).grid(row=0, column=0)
+            ttk.Label(frame, textvariable=var, width=4, anchor="e").grid(row=0, column=1)
+            ttk.Label(frame, text="%").grid(row=0, column=2)
+            self.vars[key] = var
+            row += 1
+
+        slider("overlay_scale", "Size", 50, 200)
+        slider("overlay_margin", "Distance from edge", 0, 300)
+        self.vars["overlay_avoid_taskbar"] = tk.BooleanVar()
+        ttk.Checkbutton(controls, text="Keep clear of the taskbar", variable=self.vars["overlay_avoid_taskbar"],
+                        command=self._changed).grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        row += 1
+
+        buttons = ttk.Frame(controls)
+        buttons.grid(row=row, column=0, columnspan=2, pady=(14, 0))
+        ttk.Button(buttons, text="Defaults", command=self._defaults).grid(row=0, column=0, padx=3)
+        ttk.Button(buttons, text="Apply", command=self._apply).grid(row=0, column=1, padx=3)
+        ttk.Button(buttons, text="Close", command=top.destroy).grid(row=0, column=2, padx=3)
+
+        self.preview = ttk.Label(top, text="(no card on screen yet)", anchor="center", width=60)
+        self.preview.grid(row=0, column=1, padx=(0, 8), pady=8)
+        self.status = ttk.Label(top, text="Changes show in the preview; Apply puts them on your desktop.",
+                                foreground="gray")
+        self.status.grid(row=1, column=0, columnspan=2, sticky="w", padx=8, pady=(0, 8))
+
+        self._load(get_cfg())
+        top.bind("<Escape>", lambda e: top.destroy())
+        top.bind("<Return>", lambda e: self._apply())
+        top.after(50, lambda: (top.lift(), top.focus_force()))
+
+    def alive(self):
+        try:
+            return bool(self.top.winfo_exists())
+        except Exception:
+            return False
+
+    def raise_(self):
+        self.top.deiconify()
+        self.top.lift()
+        self.top.focus_force()
+
+    def _load(self, cfg):
+        for key, var in self.vars.items():
+            value = cfg.get(key, DEFAULTS[key])
+            if isinstance(var, tuple):
+                box, choices = var
+                box.set(choices.get(value, choices[DEFAULTS[key]]))
+            elif key in ("overlay_scale", "overlay_margin"):
+                try:
+                    var.set(round(float(value) * 100))
+                except (TypeError, ValueError):
+                    var.set(round(DEFAULTS[key] * 100))
+            else:
+                var.set(bool(value))
+        self._changed()
+
+    def values(self):
+        out = {}
+        for key, var in self.vars.items():
+            if isinstance(var, tuple):
+                box, choices = var
+                out[key] = next((k for k, label in choices.items() if label == box.get()), DEFAULTS[key])
+            elif key in ("overlay_scale", "overlay_margin"):
+                out[key] = round(var.get() / 100, 2)
+            else:
+                out[key] = bool(var.get())
+        return out
+
+    def _defaults(self):
+        self._load(DEFAULTS)
+
+    def _apply(self):
+        self.on_apply(self.values())
+        self.status.configure(text="Applied.")
+
+    def _changed(self):
+        if self._pending:
+            self.top.after_cancel(self._pending)
+        self._pending = self.top.after(250, self._render_preview)
+
+    def _render_preview(self):
+        from PIL import ImageTk
+
+        self._pending = None
+        path, monitor = self.preview_source()
+        if path is None or not Path(path).exists():
+            return
+        try:
+            img = render_for_screen(path, monitor, {**self.get_cfg(), **self.values()})
+        except Exception:
+            log.exception("Appearance preview failed")
+            return
+        img.thumbnail((self.PREVIEW_WIDTH, self.PREVIEW_WIDTH))
+        self._photo = ImageTk.PhotoImage(img)
+        self.preview.configure(image=self._photo, text="")
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("show", "find", "resume", "skip"):
         return cli(sys.argv[1:])
@@ -2202,6 +2410,7 @@ def main():
                       after=root.after, cancel=root.after_cancel)
     state["held"] = lambda: bool(rotator.held)
     picker = {"window": None}
+    appearance = {"window": None}
     scryfall_held = set()
 
     def release_scryfall_hold():
@@ -2295,6 +2504,10 @@ def main():
             rotator.start(first_delay_ms=rotator._interval_ms())
         for w in windows:
             w.cfg = new_cfg
+        if any(new_cfg.get(k) != old.get(k) for k in APPEARANCE_KEYS):
+            log.info("Appearance changed - redrawing")
+            for w in windows:
+                w.refresh()
         configure_rgb(rgb, new_cfg)
         enabled = new_cfg.get("rgb_override_enabled", False)
         rgb_worker.set_enabled(enabled)
@@ -2386,6 +2599,14 @@ def main():
                     on_fetch=lambda query, target, when, hold: (
                         stream_worker.fetch(kind="named", name=query, target=target, when=when, hold=hold),
                         f"Not in the library - fetching {query!r} from Scryfall...")[1])
+        elif name == "appearance":
+            if appearance["window"] is not None and appearance["window"].alive():
+                appearance["window"].raise_()
+            else:
+                primary = next((w for w in windows if w.is_primary), windows[0])
+                appearance["window"] = AppearanceWindow(
+                    root, lambda: state["cfg"], apply_appearance,
+                    preview=lambda: (primary.current_path, primary.monitor) if primary.alive() else (None, None))
         elif name == "skip":
             rotator.skip()
         elif name == "open_config":
@@ -2502,10 +2723,20 @@ def main():
     def check_display():
         """Every ~2s: monitor layout, and whether our windows are still
         pinned (Explorer restarting destroys or orphans them)."""
-        layout = layout_watcher.poll(list_monitors(fallback=False))
+        current = list_monitors(fallback=False)
+        layout = layout_watcher.poll(current)
         if layout:
             rebuild_windows(layout, "layout")
             return
+        # The taskbar moving or resizing changes a monitor's work area
+        # without changing the layout: move the overlay out of its way.
+        work = {monitor_key(m): m.get("work") for m in current}
+        for w in windows:
+            new_work = work.get(monitor_key(w.monitor))
+            if new_work and new_work != w.monitor.get("work"):
+                w.monitor = {**w.monitor, "work": new_work}
+                if state["cfg"].get("overlay_avoid_taskbar", True):
+                    w.refresh()
         dead, unpinned = pin_health(windows, is_pinned)
         if dead:
             log.warning("%d wallpaper window(s) were destroyed (Explorer restarted?) - recreating", len(dead))
@@ -2517,6 +2748,13 @@ def main():
         elif not pin_state["host"] and desktop_host_available():
             log.info("Desktop wallpaper layer is available now - pinning")
             repin()
+
+    def apply_appearance(values):
+        try:
+            save_config_values(values, state["cfg"])
+        except OSError:
+            log.exception("Could not save appearance settings to %s", CONFIG_PATH.name)
+        apply_cfg({**state["cfg"], **values})
 
     def notify(message):
         log.info("Notify: %s", message)
@@ -2583,6 +2821,21 @@ def main():
                 tray["icon"].icon = planeswalker_icon_image(64, light_background=light)
         root.after(150, heartbeat)
 
+    def prewarm_overlay_assets():
+        # The set-symbol and mana fonts (and Scryfall's set list) may need
+        # downloading; do it here rather than on the Tk thread the first
+        # time a card is drawn.
+        try:
+            import mtg_wallpapers
+
+            mtg_wallpapers._load_keyrune_map()
+            mtg_wallpapers._load_mana_map()
+            mtg_wallpapers._load_scryfall_set_info()
+        except Exception:
+            log.warning("Couldn't load set-symbol/mana fonts yet - cards will show without them until they load",
+                        exc_info=True)
+
+    threading.Thread(target=prewarm_overlay_assets, daemon=True, name="prewarm").start()
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
     root.after(300, lambda: pin_state.update(host=pin_all(windows, cfg.get("pin_strategy", "auto"))))

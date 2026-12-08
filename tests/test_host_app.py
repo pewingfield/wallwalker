@@ -223,7 +223,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     state = _state()
     items = _items(host_app.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
-                                        "Follow Scryfall", "Skip to next card",
+                                        "Appearance...", "Follow Scryfall", "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
@@ -241,7 +241,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
 def test_tray_status_line_and_setup_visibility(fake_pystray):
     state = _state(openrgb_ready=False)
     items = _items(host_app.build_tray_icon(state))
-    status, setup = items[0], items[6]
+    status, setup = items[0], items[7]
     assert setup.visible(None) is True
     state["openrgb_ready"] = True
     assert setup.visible(None) is False
@@ -256,7 +256,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
     for item in _items(icon):
         if item.enabled:
             item(icon)
-    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("toggle_scryfall",), ("skip",),
+    assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
                         ("setup_openrgb",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]
@@ -896,8 +896,8 @@ def test_wallpaper_dir_in_stream_mode(tmp_path):
 
 
 class _FakeFetcher:
-    def __init__(self, cache_dir, target_size=None, max_mb=300, query=""):
-        self.cache_dir, self.target_size, self.query = Path(cache_dir), target_size, query
+    def __init__(self, cache_dir, max_mb=300, query=""):
+        self.cache_dir, self.query = Path(cache_dir), query
         self.n, self.fail, self.evicted_with = 0, False, []
 
     def count(self):
@@ -933,9 +933,8 @@ def _worker(tmp_path, cfg_extra=None):
     return w, posted, cfg
 
 
-def test_stream_worker_renders_at_biggest_monitor_and_builds_cache_fast(tmp_path):
+def test_stream_worker_builds_cache_fast(tmp_path):
     w, posted, _ = _worker(tmp_path)
-    assert w.fetcher().target_size == (2560, 1440)
     assert w._top_up() == 0.2                     # cache below the minimum: keep going quickly
     assert posted == [("skip",)]                  # first cards in an empty cache fill the screens
     assert w.fetcher().evicted_with == [["on-screen.jpg"]]   # what's on screen is never evicted
@@ -1168,14 +1167,47 @@ def test_rotator_place_restores_a_card(tmp_path):
     assert sched.timers == {}
 
 
-def test_stream_worker_update_monitors_rebuilds_fetcher():
-    made = []
-    cfg = {**host_app.DEFAULTS}
-    w = host_app.StreamWorker(lambda: cfg, [_mon(0, primary=True)], lambda: [], lambda a: None,
-                              fetcher_factory=lambda *a, **k: made.append(k["target_size"]) or object())
-    w.fetcher()
-    w.fetcher()
+def test_stream_worker_update_monitors():
+    w = host_app.StreamWorker(lambda: host_app.DEFAULTS, [_mon(0, primary=True)], lambda: [], lambda a: None)
     w.update_monitors([_mon(0, primary=True), _mon(1920, width=3840, height=2160)])
     assert w.monitor_count == 2
-    w.fetcher()
-    assert made == [(1920, 1080), (3840, 2160)]
+
+
+# --- appearance -------------------------------------------------------------
+
+def test_taskbar_insets_from_work_area():
+    mon = {**_mon(1920), "work": {"left": 1920, "top": 0, "right": 3840, "bottom": 1032}}
+    assert host_app.taskbar_insets(mon, host_app.DEFAULTS) == (0, 0, 0, 48)
+    left_bar = {**_mon(0), "work": {"left": 60, "top": 0, "right": 1920, "bottom": 1080}}
+    assert host_app.taskbar_insets(left_bar, host_app.DEFAULTS) == (60, 0, 0, 0)
+    assert host_app.taskbar_insets(mon, {**host_app.DEFAULTS, "overlay_avoid_taskbar": False}) == (0, 0, 0, 0)
+    assert host_app.taskbar_insets(_mon(0), host_app.DEFAULTS) == (0, 0, 0, 0)   # no work area known
+
+
+def test_appearance_style_maps_config_keys():
+    style = host_app.appearance_style({**host_app.DEFAULTS, "overlay_mana_corner": "bottom-left", "overlay_scale": 1.5})
+    assert style["mana_corner"] == "bottom-left" and style["scale"] == 1.5 and "avoid_taskbar" not in style
+    assert set(style) <= set(__import__("mtg_wallpapers").OVERLAY_DEFAULTS)
+
+
+def test_render_for_screen_composes_new_files_and_letterboxes_old_ones(tmp_path):
+    import mtg_wallpapers
+
+    old = tmp_path / "old.jpg"
+    Image.new("RGB", (1920, 1080), (90, 90, 90)).save(old)              # burned-in render, no info
+    out = host_app.render_for_screen(old, _mon(0, width=1920, height=1080), host_app.DEFAULTS)
+    assert out.size == (1920, 1080) and out.getpixel((960, 540))[0] in range(85, 96)
+    new = tmp_path / "new.jpg"
+    Image.new("RGB", (600, 400), (200, 30, 30)).save(new, comment=mtg_wallpapers.encode_card_info(
+        {"schema": mtg_wallpapers.RENDER_SCHEMA, "name": ""}))
+    out = host_app.render_for_screen(new, _mon(0, width=1280, height=720),
+                                     {**host_app.DEFAULTS, "overlay_background": "black"})
+    assert out.size == (1280, 720) and out.getpixel((2, 360)) == (0, 0, 0)
+
+
+def test_save_config_values_keeps_other_settings(tmp_path, monkeypatch):
+    cfg_path = tmp_path / "host_config.json"
+    cfg_path.write_text('{"interval_seconds": 30, "overlay_scale": 1.0}', encoding="utf-8")
+    monkeypatch.setattr(host_app, "CONFIG_PATH", cfg_path)
+    host_app.save_config_values({"overlay_scale": 1.25, "overlay_name": False}, host_app.DEFAULTS)
+    assert json.loads(cfg_path.read_text()) == {"interval_seconds": 30, "overlay_scale": 1.25, "overlay_name": False}

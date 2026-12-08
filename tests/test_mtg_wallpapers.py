@@ -32,7 +32,6 @@ def _target():
 def images_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(mtg_wallpapers, "IMAGES_DIR", tmp_path)
     monkeypatch.setattr(mtg_wallpapers, "REQUEST_DELAY_MS", 0)
-    monkeypatch.setattr(mtg_wallpapers, "ADD_TEXT_OVERLAY", False)  # no font/network needed
     return tmp_path
 
 
@@ -84,3 +83,85 @@ def test_scryfall_icon_cache_follows_icon_url(tmp_path, monkeypatch):
     second = mtg_wallpapers.get_scryfall_raster_icon("slz", "rare", 40)
     assert first.tobytes() != second.tobytes()
     assert len(list((tmp_path / "scryfall_svgs").iterdir())) == 2
+
+
+def _art_bytes(size=(626, 457), color=(200, 30, 30)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_saved_art_carries_card_info_and_no_canvas(images_dir):
+    name, status, err = mtg_wallpapers.download_image(_target(), _Session(200, _art_bytes(), "image/jpeg"))
+    assert status == "downloaded", err
+    path = images_dir / _target()["filename"]
+    info = mtg_wallpapers.read_card_info(path)
+    assert info["name"] == "Mox Ruby" and info["mana_cost"] == "{0}" and info["schema"] == mtg_wallpapers.RENDER_SCHEMA
+    with Image.open(path) as img:
+        assert img.size == (626, 457)          # just the art - the host composes the screen
+    assert mtg_wallpapers.is_current_render(path)
+
+
+def test_older_renders_are_replaced_in_place(images_dir):
+    old = images_dir / _target()["filename"]
+    old.write_bytes(_art_bytes((3840, 2160)))   # an old burned-in render: no card info
+    assert not mtg_wallpapers.is_current_render(old)
+    # Without "replace" an existing file is left alone; with it, re-rendered.
+    assert mtg_wallpapers.download_image(_target(), _Session(200, _art_bytes()))[1] == "skipped"
+    assert mtg_wallpapers.download_image({**_target(), "replace": True}, _Session(200, _art_bytes()))[1] == "downloaded"
+    assert mtg_wallpapers.is_current_render(old)
+
+
+def test_frame_info_colors():
+    card = {"colors": [], "color_identity": ["R"], "type_line": "Artifact", "frame": "1993", "border_color": "black"}
+    assert mtg_wallpapers._frame_info(card)["colors"] == []        # colorless stays colorless
+    assert mtg_wallpapers._frame_info({"color_identity": ["U"]})["colors"] == ["U"]
+    face = {"colors": ["G"], "type_line": "Creature - Wolf"}
+    info = mtg_wallpapers._frame_info({"colors": ["G", "U"], "frame": "2015"}, face)
+    assert info["colors"] == ["G"] and info["type_line"] == "Creature - Wolf" and info["frame"] == "2015"
+
+
+def test_overlay_style_sanitizes_hand_edited_values():
+    s = mtg_wallpapers.overlay_style({"caption_corner": "middle", "scale": "big", "margin": 99, "background": "x"})
+    assert s["caption_corner"] == "bottom-right" and s["scale"] == 1.0 and s["margin"] == 10.0
+    assert s["background"] == "blur"
+
+
+def _ink_box(img, background):
+    diff = Image.eval(Image.new("RGB", img.size, background), lambda v: v)
+    from PIL import ImageChops
+    return ImageChops.difference(img, diff).convert("L").point(lambda v: 255 if v > 40 else 0).getbbox()
+
+
+@pytest.mark.parametrize("corner", mtg_wallpapers.OVERLAY_CORNERS)
+def test_caption_goes_in_its_corner_and_clears_the_taskbar(corner, monkeypatch):
+    monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content", lambda *a: None)  # no font downloads
+    base = Image.new("RGB", (1920, 1080), (60, 60, 60))
+    info = {"name": "Mox Ruby", "artist": "Dan Frazier"}
+    out = mtg_wallpapers.draw_overlay(base, info, {"caption_corner": corner, "mana_cost": False},
+                                      insets=(0, 0, 0, 100))
+    left, top, right, bottom = _ink_box(out, (60, 60, 60))
+    assert (right > 1500) == corner.endswith("right") and (left < 400) == corner.endswith("left")
+    if corner.startswith("bottom"):
+        assert 1080 - 100 - 40 < bottom <= 1080 - 100      # above the 100px taskbar, near it
+    else:
+        assert top < 60
+    assert base.getpixel((0, 0)) == (60, 60, 60)         # the input isn't modified
+
+
+def test_nothing_drawn_when_everything_is_off():
+    base = Image.new("RGB", (800, 600), (10, 10, 10))
+    off = {"name": False, "artist": False, "set_symbol": False, "mana_cost": False}
+    out = mtg_wallpapers.draw_overlay(base, {"name": "X", "artist": "Y", "mana_cost": "{R}"}, off)
+    assert out.tobytes() == base.tobytes()
+
+
+@pytest.mark.parametrize("background", mtg_wallpapers.BACKGROUNDS)
+def test_render_to_canvas_backgrounds(background):
+    art = Image.new("RGB", (400, 300), (200, 30, 30))
+    out = mtg_wallpapers.render_to_canvas(art, (1920, 1080), background)
+    assert out.size == (1920, 1080)
+    edge = out.getpixel((5, 540))
+    assert {"black": edge == (0, 0, 0), "color": edge == (200, 30, 30) or max(abs(a - b) for a, b in zip(edge, (200, 30, 30))) < 4,
+            "blur": 0 < edge[0] < 200}[background]
+    assert out.getpixel((960, 540))[0] > 190                # the art itself, centered

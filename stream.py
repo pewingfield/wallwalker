@@ -31,13 +31,12 @@ class StreamFetcher:
     `session` (a requests.Session, or a fake in tests). Not thread-safe by
     itself - the host drives it from a single background thread."""
 
-    def __init__(self, cache_dir, session=None, target_size=None, max_mb=300, query=""):
+    def __init__(self, cache_dir, session=None, max_mb=300, query=""):
         self.cache_dir = Path(cache_dir)
         if session is None:
             import requests
             session = requests.Session()
         self.session = session
-        self.target_size = tuple(target_size) if target_size else None
         self.max_bytes = int(max_mb) * 1024 * 1024
         self.query = query or ""
         self._last_call = 0.0
@@ -78,10 +77,7 @@ class StreamFetcher:
             content_type = r.headers.get("Content-Type", "")
             if content_type and not content_type.lower().startswith("image/"):
                 raise ValueError(f"{t['filename']}: not an image ({content_type.split(';')[0]})")
-            data = mtg_wallpapers.process_image_bytes(
-                r.content, rotate_if_portrait=t["rotate_if_portrait"], name=t["name"], artist=t["artist"],
-                set_code=t.get("set"), rarity=t.get("rarity"), manual_rotation_degrees=t.get("manual_rotation", 0),
-                mana_cost=t.get("mana_cost"), target_size=self.target_size)
+            data = mtg_wallpapers.process_image_bytes(r.content, t)
             tmp = dest.with_suffix(dest.suffix + ".tmp")
             tmp.write_bytes(data)
             tmp.replace(dest)

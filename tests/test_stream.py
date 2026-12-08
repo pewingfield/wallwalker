@@ -63,16 +63,15 @@ class _Scryfall:
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(stream, "MIN_GAP_SECONDS", 0)
-    monkeypatch.setattr(mtg_wallpapers, "ADD_TEXT_OVERLAY", False)  # no fonts/network needed
 
 
-def test_fetch_random_renders_with_library_filenames_at_target_size(tmp_path):
+def test_fetch_random_saves_art_with_card_info_and_library_filenames(tmp_path):
     api = _Scryfall(random_cards=[_card()])
-    f = stream.StreamFetcher(tmp_path, session=api, target_size=(1920, 1080))
+    f = stream.StreamFetcher(tmp_path, session=api)
     paths = f.fetch_random()
     assert [p.name for p in paths] == [mtg_wallpapers.card_filename(_card())]
-    with Image.open(paths[0]) as img:
-        assert img.size == (1920, 1080)
+    info = mtg_wallpapers.read_card_info(paths[0])
+    assert info["name"] == "Lightning Bolt" and info["schema"] == mtg_wallpapers.RENDER_SCHEMA
     url, params, headers = api.calls[0]
     assert headers["User-Agent"].startswith("mtg-wallpapers/") and "Accept" in headers   # Scryfall etiquette
 

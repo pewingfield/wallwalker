@@ -25,5 +25,15 @@
     18766,
     28766,
     38766
-  ]
+  ],
+  "overlay_name": true,
+  "overlay_artist": true,
+  "overlay_set_symbol": true,
+  "overlay_mana_cost": true,
+  "overlay_caption_corner": "bottom-right",
+  "overlay_mana_corner": "top-right",
+  "overlay_scale": 1.0,
+  "overlay_margin": 1.0,
+  "overlay_background": "blur",
+  "overlay_avoid_taskbar": true
 }

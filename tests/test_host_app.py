@@ -624,6 +624,7 @@ def test_crossfade_finishes_on_time_on_a_slow_machine(monkeypatch):
         mw.shown_img = img
 
     mw.win, mw.index, mw._fade_gen = win, 0, 0
+    mw.alive = lambda: True       # the real one also checks the native window on Windows
     mw.cfg = {"transition_seconds": 1.5, "transition_fps": 30}
     mw._show = fake_show
     a, b = Image.new("RGB", (4, 4), (0, 0, 0)), Image.new("RGB", (4, 4), (255, 255, 255))

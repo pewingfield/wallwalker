@@ -1,0 +1,352 @@
+"""Card-style frames drawn around a card's art for the wallpaper.
+
+What's adapted is the top half of a Magic card: the colored frame around
+the art, the title bar (name + mana cost) above it, the type bar (type
+line + set symbol) below, and the artist credit on the black border. All
+of it is drawn procedurally in the style of each frame era - no
+Wizards of the Coast frame artwork is used or shipped.
+
+Styles:
+  modern   - 2015 frame: light, rounded text bars
+  m2003    - 2003 frame ("modern" until 2014): light, squarer text bars
+  retro    - 1997 frame: mottled frame, text set directly on it
+  classic  - 1993 frame: marbled frame, beveled art window
+  card     - each card's own era (Scryfall's "frame" field)
+
+Pure Pillow, no network beyond what mtg_wallpapers already fetches (mana
+and set-symbol fonts).
+"""
+import functools
+import math
+import os
+import random
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+import mtg_wallpapers as mw
+
+FRAME_STYLES = ("none", "card", "modern", "m2003", "retro", "classic")
+
+# Scryfall's card "frame" values -> our style for "card" (each card's own era).
+ERA_STYLE = {"1993": "classic", "1997": "retro", "2003": "m2003", "2015": "modern", "future": "modern"}
+
+# Frame palettes from sampled cards: (frame color, text-bar color) per
+# frame kind. Retro/classic have no bars; their second color is the
+# highlight used for the mottling.
+PALETTES = {
+    "modern": {
+        "W": ((226, 222, 205), (244, 241, 230)), "U": ((22, 103, 178), (205, 222, 238)),
+        "B": ((38, 36, 34), (205, 200, 196)), "R": ((205, 64, 38), (242, 216, 200)),
+        "G": ((14, 110, 62), (204, 222, 206)), "gold": ((212, 176, 86), (243, 228, 180)),
+        "artifact": ((172, 182, 192), (226, 231, 236)), "land": ((168, 146, 118), (230, 220, 202)),
+    },
+    "m2003": {
+        "W": ((232, 228, 210), (245, 243, 236)), "U": ((40, 110, 190), (214, 226, 240)),
+        "B": ((44, 42, 40), (212, 208, 204)), "R": ((214, 84, 46), (240, 222, 210)),
+        "G": ((40, 118, 66), (212, 226, 212)), "gold": ((222, 190, 92), (246, 232, 190)),
+        "artifact": ((182, 188, 194), (230, 233, 236)), "land": ((178, 156, 122), (236, 226, 208)),
+    },
+    "retro": {
+        "W": ((214, 210, 190), (240, 236, 220)), "U": ((30, 128, 196), (90, 180, 230)),
+        "B": ((40, 38, 36), (80, 78, 74)), "R": ((196, 58, 46), (236, 120, 90)),
+        "G": ((30, 96, 58), (70, 140, 90)), "gold": ((176, 150, 60), (226, 204, 120)),
+        "artifact": ((106, 90, 78), (150, 130, 112)), "land": ((118, 104, 96), (160, 146, 136)),
+    },
+    "classic": {
+        "W": ((222, 218, 214), (246, 244, 240)), "U": ((36, 132, 196), (120, 190, 230)),
+        "B": ((52, 52, 52), (98, 98, 98)), "R": ((186, 52, 74), (226, 120, 136)),
+        "G": ((38, 98, 54), (84, 144, 92)), "gold": ((186, 166, 60), (234, 214, 120)),
+        "artifact": ((110, 94, 84), (156, 136, 122)), "land": ((128, 112, 108), (170, 156, 150)),
+    },
+}
+
+BORDER_COLORS = {"black": (12, 12, 12), "white": (238, 238, 234), "silver": (170, 172, 176),
+                 "gold": (190, 160, 80), "borderless": None}
+
+_SERIF_CANDIDATES = {
+    "bold": [r"C:\Windows\Fonts\palab.ttf", r"C:\Windows\Fonts\georgiab.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
+    "regular": [r"C:\Windows\Fonts\pala.ttf", r"C:\Windows\Fonts\BKANT.TTF", r"C:\Windows\Fonts\georgia.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
+    "italic": [r"C:\Windows\Fonts\palai.ttf", r"C:\Windows\Fonts\georgiai.ttf",
+               "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"],
+}
+_FONTS = {}
+
+
+def serif(weight, size):
+    key = (weight, size)
+    if key not in _FONTS:
+        font = None
+        for path in _SERIF_CANDIDATES[weight]:
+            if os.path.exists(path):
+                try:
+                    font = ImageFont.truetype(path, size)
+                    break
+                except OSError:
+                    continue
+        _FONTS[key] = font or mw._get_font(size)
+    return _FONTS[key]
+
+
+def frame_kind(info):
+    """Which palette entry a card's frame uses."""
+    type_line = info.get("type_line") or ""
+    colors = [c for c in (info.get("colors") or []) if c in "WUBRG"]
+    front_type = type_line.split("//")[0]
+    if "Land" in front_type and not colors:
+        return "land"
+    if len(colors) == 1:
+        return colors[0]
+    if len(colors) > 1:
+        return "gold"
+    return "artifact"
+
+
+def resolve_style(style, info):
+    if style == "card":
+        return ERA_STYLE.get(info.get("frame") or "", "modern")
+    return style if style in PALETTES else None
+
+
+# --- textures -------------------------------------------------------------
+
+def _noise(size, cells, seed):
+    """Smooth value noise in [0, 255]: a few random cells scaled up."""
+    rnd = random.Random(seed)
+    w, h = max(2, size[0] * cells // max(size)), max(2, size[1] * cells // max(size))
+    small = Image.new("L", (w, h))
+    small.putdata([rnd.randrange(256) for _ in range(w * h)])
+    # Bicubic alone leaves visible cell edges; a blur of about a third of
+    # a cell makes it read as a soft mottle.
+    return small.resize(size, Image.BICUBIC).filter(ImageFilter.GaussianBlur(max(size) / cells / 3))
+
+
+@functools.lru_cache(maxsize=48)
+def frame_texture(size, kind, style, seed=0):
+    """The frame's surface: mottled (retro), marbled (classic) or a soft
+    sheen (modern eras)."""
+    base, light = PALETTES[style][kind]
+    if style in ("modern", "m2003"):
+        tone = _noise(size, 6, seed).point(lambda v: 110 + v // 3)
+        lo = tuple(max(0, int(c * 0.86)) for c in base)
+        hi = tuple(min(255, int(c * 1.10 + 8)) for c in base)
+        return Image.composite(Image.new("RGB", size, hi), Image.new("RGB", size, lo), tone)
+    coarse = _noise(size, 14, seed)
+    fine = _noise(size, 60, seed + 1)
+    if style == "classic":
+        # Marble: bands warped by noise.
+        w, h = size
+        band = Image.new("L", size)
+        warp = coarse.load()
+        px = band.load()
+        for y in range(0, h, 2):
+            for x in range(0, w, 2):
+                v = int(127 + 127 * math.sin((x * 0.6 + y) / max(8, w / 40) + warp[x, y] / 18))
+                px[x, y] = v
+                if x + 1 < w:
+                    px[x + 1, y] = v
+            if y + 1 < h:
+                band.paste(band.crop((0, y, w, y + 1)), (0, y + 1))
+        mask = ImageChops.blend(band, fine, 0.35).filter(ImageFilter.GaussianBlur(1.2))
+    else:
+        mask = ImageChops.blend(coarse, fine, 0.4)
+    lo, hi = int(mask.getextrema()[0]), int(mask.getextrema()[1])
+    span = max(1, hi - lo)
+    mask = mask.point(lambda v: max(0, min(255, (v - lo) * 255 // span)))
+    return Image.composite(Image.new("RGB", size, light), Image.new("RGB", size, base), mask)
+
+
+# --- drawing helpers ----------------------------------------------------
+
+def _rounded_mask(size, radius):
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    return mask
+
+
+def _bevel(img, box, width, light=(255, 255, 255, 120), dark=(0, 0, 0, 140)):
+    """Raised edge: light top/left, dark bottom/right."""
+    d = ImageDraw.Draw(img, "RGBA")
+    x0, y0, x1, y1 = box
+    for i in range(width):
+        d.line((x0 + i, y1 - i, x0 + i, y0 + i, x1 - i, y0 + i), fill=light)
+        d.line((x0 + i, y1 - i, x1 - i, y1 - i, x1 - i, y0 + i), fill=dark)
+
+
+def _text(img, xy, text, font, fill, shadow=None, anchor="lm"):
+    """Text; with shadow, an outline plus a drop shadow (the retro frames
+    put white text straight onto textured, sometimes light, frames)."""
+    d = ImageDraw.Draw(img, "RGBA")
+    if shadow:
+        stroke = max(1, font.size // 14)
+        off = max(1, font.size // 12)
+        d.text((xy[0] + off, xy[1] + off), text, font=font, fill=shadow, anchor=anchor,
+               stroke_width=stroke, stroke_fill=shadow)
+        d.text(xy, text, font=font, fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill=(0, 0, 0, 230))
+        return
+    d.text(xy, text, font=font, fill=fill, anchor=anchor)
+
+
+def _fit_font(weight, size, text, max_width):
+    while size > 8:
+        font = serif(weight, size)
+        if font.getlength(text) <= max_width:
+            return font
+        size -= 1
+    return serif(weight, size)
+
+
+def _set_symbol(info, height):
+    """RGBA image of the set symbol (rarity-colored), or None."""
+    icon = mw.get_set_icon_content(info.get("set"), info.get("rarity") or "common", height)
+    if not icon:
+        return None
+    if icon["kind"] == "raster":
+        return icon["image"]
+    font = icon["font"]
+    l, t, r, b = font.getbbox(icon["char"])
+    tile = Image.new("RGBA", (r - l + 4, b - t + 4), (0, 0, 0, 0))
+    color = mw.RARITY_COLORS.get((info.get("rarity") or "common").lower(), mw.DEFAULT_RARITY_COLOR)
+    d = ImageDraw.Draw(tile)
+    d.text((2 - l + 1, 2 - t + 1), icon["char"], font=font, fill=(0, 0, 0, 200))
+    d.text((2 - l, 2 - t), icon["char"], font=font, fill=color)
+    return tile
+
+
+# --- the frame ------------------------------------------------------------
+
+def frame_geometry(art_size, area_size):
+    """Sizes for a framed art block fitting area_size. Everything scales
+    with A, the art window's width."""
+    aw, ah = art_size
+    aspect = ah / aw
+    # Proportions taken from the sampled cards, relative to art width.
+    k = {"border": 0.034, "side": 0.040, "top": 0.030, "bar": 0.082, "gap": 0.014,
+         "bottom": 0.040, "credit": 0.050}
+    width_units = 1 + 2 * (k["border"] + k["side"])
+    height_units = (2 * k["border"] + k["top"] + 2 * k["bar"] + 2 * k["gap"] + aspect + k["bottom"]
+                    + k["credit"])
+    a = min(area_size[0] / width_units, area_size[1] / height_units)
+    g = {name: round(v * a) for name, v in k.items()}
+    g["art"] = (round(a), round(a * aspect))
+    g["size"] = (round(a * width_units), round(a * height_units))
+    return g
+
+
+def draw_frame(art, info, style, show, area_size, border_color="black"):
+    """The framed card-top as an RGBA image no larger than area_size.
+    show: which elements to draw ({"name", "artist", "set_symbol",
+    "mana_cost"} -> bool)."""
+    art = art.convert("RGB")
+    g = frame_geometry(art.size, area_size)
+    W, H = g["size"]
+    kind = frame_kind(info)
+    seed = 7  # one texture per (size, color, style), cached - classic's marble is slow to compute
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+    border = BORDER_COLORS.get(border_color or "black", BORDER_COLORS["black"]) or BORDER_COLORS["black"]
+    radius = round(g["border"] * 1.6)
+    out.paste(Image.new("RGBA", (W, H), border + (255,)), (0, 0), _rounded_mask((W, H), radius))
+
+    b = g["border"]
+    inner = (b, b, W - b, H - b - g["credit"])
+    tex = frame_texture((inner[2] - inner[0], inner[3] - inner[1]), kind, style, seed).copy()
+    frame_radius = round(b * (0.9 if style in ("modern", "m2003") else 0.5))
+    out.paste(tex, inner[:2], _rounded_mask(tex.size, frame_radius))
+    if style == "classic":
+        _bevel(out, (inner[0], inner[1], inner[2] - 1, inner[3] - 1), max(1, b // 6))
+
+    side, top, bar, gap = g["side"], g["top"], g["bar"], g["gap"]
+    aw, ah = g["art"]
+    ax = b + side
+    title_y = b + top
+    art_y = title_y + bar + gap
+    type_y = art_y + ah + gap
+    bar_x0, bar_x1 = ax - round(side * 0.45), ax + aw + round(side * 0.45)
+
+    # Art window.
+    window = art.resize((aw, ah), Image.LANCZOS)
+    out.paste(window, (ax, art_y))
+    d = ImageDraw.Draw(out, "RGBA")
+    if style == "classic":
+        _bevel(out, (ax - 4, art_y - 4, ax + aw + 3, art_y + ah + 3), 4, light=(255, 255, 255, 110),
+               dark=(0, 0, 0, 150))
+    elif style == "retro":
+        d.rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), outline=(20, 18, 16, 230), width=2)
+        _bevel(out, (ax - 5, art_y - 5, ax + aw + 4, art_y + ah + 4), 3, light=(0, 0, 0, 90),
+               dark=(255, 255, 255, 70))
+    else:
+        d.rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), outline=(18, 18, 18, 255), width=2)
+
+    # Text bars (modern eras) or text straight on the frame (retro eras).
+    barred = style in ("modern", "m2003")
+    if barred:
+        bar_color = PALETTES[style][kind][1]
+        r = bar // 2 if style == "modern" else max(3, bar // 6)
+        for y in (title_y, type_y):
+            box = (bar_x0, y, bar_x1, y + bar)
+            shade = tuple(max(0, c - 40) for c in bar_color)
+            d.rounded_rectangle((box[0] + 2, box[1] + 3, box[2] + 2, box[3] + 3), r, fill=(0, 0, 0, 90))
+            d.rounded_rectangle(box, r, fill=bar_color + (255,), outline=shade + (255,), width=max(2, bar // 14))
+            # Soft sheen: lighter toward the top of the bar.
+            sheen = Image.linear_gradient("L").resize((box[2] - box[0], bar)).point(lambda v: (255 - v) // 5)
+            light = Image.new("RGBA", sheen.size, (255, 255, 255, 0))
+            light.putalpha(ImageChops.multiply(sheen, _rounded_mask(sheen.size, r)))
+            out.alpha_composite(light, (box[0], y))
+        ink, shadow = (16, 14, 12, 255), None
+    else:
+        ink, shadow = (255, 255, 255, 255), (0, 0, 0, 200)
+
+    pad = round(bar * (0.42 if barred else 0.12))
+    text_x0, text_x1 = bar_x0 + pad, bar_x1 - pad
+
+    # Title: name left, mana cost right.
+    cost_w = 0
+    if show.get("mana_cost") and info.get("mana_cost"):
+        pips = mw.render_mana_cost_row(info["mana_cost"], round(bar * 0.62))
+        if pips:
+            cost_w = pips.width
+            out.alpha_composite(pips, (text_x1 - pips.width, title_y + (bar - pips.height) // 2))
+    if show.get("name") and info.get("name"):
+        font = _fit_font("bold", round(bar * 0.54), info["name"], text_x1 - text_x0 - cost_w - pad)
+        _text(out, (text_x0, title_y + bar / 2), info["name"], font, ink, shadow)
+
+    # Type line left, set symbol right.
+    sym_w = 0
+    if show.get("set_symbol"):
+        sym = _set_symbol(info, round(bar * 0.80))
+        if sym:
+            sym_w = sym.width
+            out.alpha_composite(sym, (text_x1 - sym.width, type_y + (bar - sym.height) // 2))
+    if info.get("type_line"):
+        type_line = info["type_line"].replace(" // ", " / ")
+        font = _fit_font("bold" if barred else "regular", round(bar * 0.46), type_line,
+                         text_x1 - text_x0 - sym_w - pad)
+        _text(out, (text_x0, type_y + bar / 2), type_line, font, ink, shadow)
+
+    # Artist credit on the border, like the real card's bottom line.
+    if show.get("artist") and info.get("artist"):
+        credit = ("Illus. " if style in ("retro", "classic") else "") + info["artist"]
+        fill = (20, 20, 20, 255) if sum(border) > 450 else (236, 236, 236, 255)
+        font = serif("regular", max(9, round(g["credit"] * 0.58)))
+        _text(out, (ax, H - b // 2 - g["credit"] / 2), credit, font, fill)
+    return out
+
+
+def draw_framed(canvas, art, info, style, show, area):
+    """Pastes the framed card-top, centered in area = (x0, y0, x1, y1),
+    onto canvas (RGB), in place. Returns canvas."""
+    style = resolve_style(style, info)
+    if style is None:
+        return canvas
+    framed = draw_frame(art, info, style, show, (area[2] - area[0], area[3] - area[1]),
+                        info.get("border_color") or "black")
+    x = area[0] + (area[2] - area[0] - framed.width) // 2
+    y = area[1] + (area[3] - area[1] - framed.height) // 2
+    shadow = Image.new("RGBA", (framed.width + 60, framed.height + 60), (0, 0, 0, 0))
+    shadow.paste((0, 0, 0, 150), (30, 30, framed.width + 30, framed.height + 30), framed.getchannel("A"))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(14))
+    canvas.paste(shadow, (x - 30 + 6, y - 30 + 10), shadow)
+    canvas.paste(framed, (x, y), framed)
+    return canvas

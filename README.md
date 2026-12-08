@@ -58,7 +58,7 @@ Everything is in the tray icon's right-click menu:
 | RGB sync | Turns lighting sync on/off. Off hands your lights back to Synapse / iCUE / L-Connect |
 | Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
 | Show a card... | Search for any card and show it on all monitors or one |
-| Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge, and the background (blurred art, solid color or black) - with a live preview |
+| Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge; a card-style frame (Modern, 2003, Retro, Classic, or each card's own era); and the background (blurred art, solid color or black) - with a live preview |
 | Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |
 | Skip to next card | Advances every monitor now |
 | Set up OpenRGB... | Shown until OpenRGB is set up |
@@ -186,6 +186,7 @@ the log says which line and the defaults are used.
 | `overlay_mana_corner` | `"top-right"` | Where the mana cost goes (same choices; in the same corner it sits next to the name) |
 | `overlay_scale` | `1.0` | Size of the text and symbols |
 | `overlay_margin` | `1.0` | Distance from the screen edge |
+| `overlay_frame` | `"none"` | Card-style frame around the art: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"` |
 | `overlay_background` | `"blur"` | Around the art: `"blur"`, `"color"` (its average color) or `"black"` |
 | `overlay_avoid_taskbar` | `true` | Keep the text clear of the taskbar |
 | `pin_strategy` | `"auto"` | Troubleshooting only - how windows are placed behind the desktop icons |

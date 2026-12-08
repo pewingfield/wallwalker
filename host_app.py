@@ -113,6 +113,7 @@ DEFAULTS = {
     "overlay_scale": 1.0,        # size of text and symbols
     "overlay_margin": 1.0,       # distance from the screen edge
     "overlay_background": "blur",  # around the art: blur | color | black
+    "overlay_frame": "none",     # none | card (its own era) | modern | m2003 | retro | classic
     "overlay_avoid_taskbar": True,
 }
 
@@ -228,7 +229,8 @@ def watch_config(on_change, poll_seconds=5):
 
 # Files whose change means the running host is out of date (host_app
 # imports mtg_wallpapers, which imports rotation_overrides).
-CODE_FILES = ("host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py")
+CODE_FILES = ("host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py", "frames.py",
+              "stream.py", "updater.py")
 
 
 class CodeWatcher:
@@ -290,7 +292,7 @@ def validate_code():
     a syntax error or a newly required package that isn't installed yet
     is caught before restarting into it."""
     try:
-        result = _run_hidden([sys.executable, "-c", "import host_app, rgb_sync, mtg_wallpapers"], cwd=HERE,
+        result = _run_hidden([sys.executable, "-c", "import host_app, rgb_sync, mtg_wallpapers, frames, stream, updater"], cwd=HERE,
                              timeout=120)
     except Exception as exc:
         return False, f"couldn't run the check: {exc}"
@@ -2225,6 +2227,8 @@ class CardPicker:
 CORNER_LABELS = {"bottom-right": "Bottom right", "bottom-left": "Bottom left",
                  "top-right": "Top right", "top-left": "Top left"}
 BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Black"}
+FRAME_LABELS = {"none": "None (text in the corners)", "card": "Card's own era", "modern": "Modern (2015)",
+                "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)"}
 
 
 class AppearanceWindow:
@@ -2264,7 +2268,7 @@ class AppearanceWindow:
         def combo(key, label, choices):
             nonlocal row
             ttk.Label(controls, text=label).grid(row=row, column=0, sticky="w", pady=(6, 0))
-            box = ttk.Combobox(controls, state="readonly", width=16, values=list(choices.values()))
+            box = ttk.Combobox(controls, state="readonly", width=24, values=list(choices.values()))
             box.grid(row=row, column=1, sticky="w", pady=(6, 0))
             box.bind("<<ComboboxSelected>>", lambda e: self._changed())
             self.vars[key] = (box, choices)
@@ -2272,6 +2276,7 @@ class AppearanceWindow:
 
         combo("overlay_caption_corner", "Name and artist", CORNER_LABELS)
         combo("overlay_mana_corner", "Mana cost", CORNER_LABELS)
+        combo("overlay_frame", "Card frame", FRAME_LABELS)
         combo("overlay_background", "Background", BACKGROUND_LABELS)
 
         def slider(key, label, lo, hi):

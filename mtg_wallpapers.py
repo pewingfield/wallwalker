@@ -1099,6 +1099,7 @@ OVERLAY_DEFAULTS = {
     "scale": 1.0,                    # text/symbol size multiplier
     "margin": 1.0,                   # distance-from-edge multiplier
     "background": "blur",            # around the art: "blur", "color" or "black"
+    "frame": "none",                 # card-style frame: see frames.FRAME_STYLES
 }
 OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
 
@@ -1163,6 +1164,8 @@ def overlay_style(style):
     s = {**OVERLAY_DEFAULTS, **(style or {})}
     if s["background"] not in BACKGROUNDS:
         s["background"] = OVERLAY_DEFAULTS["background"]
+    if s["frame"] not in ("none", "card", "modern", "m2003", "retro", "classic"):
+        s["frame"] = "none"
     for corner in ("caption_corner", "mana_corner"):
         if s[corner] not in OVERLAY_CORNERS:
             s[corner] = OVERLAY_DEFAULTS[corner]
@@ -1246,7 +1249,7 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
 BACKGROUNDS = ("blur", "color", "black")
 
 
-def render_to_canvas(art, target_size, fill_style):
+def render_to_canvas(art, target_size, fill_style, with_art=True):
     """Art centered on a target_size canvas, the space around it filled:
     "blur" (a stretched, heavily blurred, darkened copy of the art),
     "color" (the art's average color) or "black". The blur runs at 1/8
@@ -1267,6 +1270,8 @@ def render_to_canvas(art, target_size, fill_style):
     else:
         bg = Image.new("RGB", target_size, (0, 0, 0))
 
+    if not with_art:
+        return bg
     scale = min(canvas_w / art.width, canvas_h / art.height)
     new_w, new_h = max(1, round(art.width * scale)), max(1, round(art.height * scale))
     fg = art.resize((new_w, new_h), Image.LANCZOS)
@@ -1275,9 +1280,20 @@ def render_to_canvas(art, target_size, fill_style):
 
 
 def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
-    """The full wallpaper for one monitor: background + art + overlay."""
+    """The full wallpaper for one monitor: background + art + overlay, or
+    background + the art in a card-style frame (frames.py)."""
     s = overlay_style(style)
-    return draw_overlay(render_to_canvas(art, tuple(size), s["background"]), info, s, insets)
+    size = tuple(size)
+    if s["frame"] != "none":
+        import frames
+
+        if frames.resolve_style(s["frame"], info):
+            canvas = render_to_canvas(art, size, s["background"], with_art=False)
+            mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
+            area = (insets[0] + mx, insets[1] + my, size[0] - insets[2] - mx, size[1] - insets[3] - my)
+            show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost")}
+            return frames.draw_framed(canvas, art, info, s["frame"], show, area)
+    return draw_overlay(render_to_canvas(art, size, s["background"]), info, s, insets)
 
 
 def process_image_bytes(content, target):

@@ -165,3 +165,27 @@ def test_render_to_canvas_backgrounds(background):
     assert {"black": edge == (0, 0, 0), "color": edge == (200, 30, 30) or max(abs(a - b) for a, b in zip(edge, (200, 30, 30))) < 4,
             "blur": 0 < edge[0] < 200}[background]
     assert out.getpixel((960, 540))[0] > 190                # the art itself, centered
+
+
+def test_frame_kind():
+    import frames
+    assert frames.frame_kind({"colors": ["U"], "type_line": "Creature"}) == "U"
+    assert frames.frame_kind({"colors": ["R", "W"]}) == "gold"
+    assert frames.frame_kind({"colors": [], "type_line": "Legendary Artifact"}) == "artifact"
+    assert frames.frame_kind({"colors": [], "type_line": "Land"}) == "land"
+    assert frames.resolve_style("card", {"frame": "1997"}) == "retro"
+    assert frames.resolve_style("card", {"frame": "2015"}) == "modern"
+    assert frames.resolve_style("none", {}) is None
+
+
+@pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
+def test_framed_wallpaper_fits_the_screen_and_clears_the_taskbar(style, monkeypatch):
+    monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content", lambda *a: None)
+    art = Image.new("RGB", (626, 457), (200, 30, 30))
+    info = {"name": "Mox Ruby", "artist": "Dan Frazier", "type_line": "Artifact", "colors": [], "frame": "1993"}
+    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": style, "background": "black",
+                                                                     "mana_cost": False}, insets=(0, 0, 0, 100))
+    assert out.size == (1920, 1080)
+    rows = [y for y in range(1080) if out.crop((0, y, 1920, y + 1)).getextrema() != ((0, 0), (0, 0), (0, 0))]
+    assert rows and rows[-1] < 1080 - 100                     # nothing drawn over the taskbar
+    assert out.getpixel((960, 500))[0] > 150                  # the art is in the middle

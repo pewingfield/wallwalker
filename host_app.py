@@ -576,6 +576,38 @@ class Rotator:
             self.held.update(assignment)
         return {self.order.index(w): f.name for w, f in assignment.items()}
 
+    def set_windows(self, windows):
+        """Monitors came or went. Forgets everything about windows that are
+        gone (queued faces, holds, timers), keeps the rest exactly as they
+        are, and in cascade mode gives new windows their own timer. Returns
+        the windows that are new - the caller fills them (fill/place)."""
+        new_order = sorted(windows, key=lambda w: (w.monitor["left"], w.monitor["top"]))
+        gone = [w for w in self.order if w not in new_order]
+        added = [w for w in new_order if w not in self.order]
+        for w in gone:
+            self.queued.pop(w, None)
+            self.on_screen.pop(w, None)
+            self.held.discard(w)
+            timer = self._timers.pop(w, None)
+            if timer is not None:
+                self.cancel(timer)
+        self.order = new_order
+        if self._mode() == "cascade":
+            for w in added:
+                self._set_timer(w, self._interval_ms(), lambda w=w: self._cascade_tick(w))
+        return added
+
+    def fill(self, windows):
+        """A card on each of these now, even while paused (a new monitor
+        shouldn't sit black until rotation resumes)."""
+        self._advance([w for w in self.order if w in windows], force=True)
+
+    def place(self, window, path):
+        """Puts a specific card back on a window (one rebuilt after Explorer
+        restarted), without touching any timers."""
+        self.on_screen[window] = Path(path)
+        window.show(Path(path))
+
     def _sync_cycle(self):
         if not self.is_paused():
             self._advance([w for w in self.order if w not in self.held])
@@ -629,6 +661,79 @@ class Rotator:
             self.queued[w] = face
         log.info("Double-faced card: %s", " | ".join(f.name for f in faces[:len(self.order)]))
         return faces[0]
+
+
+# ---------------------------------------------------------------------------
+# Monitors coming and going (pure logic; the Win32/Tk side is in main)
+# ---------------------------------------------------------------------------
+
+def monitor_key(m):
+    """What identifies "the same monitor" across layout changes: where it is
+    and how big. A resolution change therefore counts as remove + add."""
+    return (m["left"], m["top"], m["width"], m["height"])
+
+
+def layout_signature(monitors):
+    return tuple(sorted(monitor_key(m) + (bool(m.get("primary")),) for m in monitors))
+
+
+def match_monitors(old, new):
+    """Pairs up two monitor lists by geometry. Returns (pairs, removed,
+    added): pairs is [(old_index, new_index)], removed old indices with no
+    match, added new indices with no match."""
+    unmatched = {}
+    for i, m in enumerate(old):
+        unmatched.setdefault(monitor_key(m), []).append(i)
+    pairs, added = [], []
+    for j, m in enumerate(new):
+        bucket = unmatched.get(monitor_key(m))
+        if bucket:
+            pairs.append((bucket.pop(0), j))
+        else:
+            added.append(j)
+    removed = sorted(i for bucket in unmatched.values() for i in bucket)
+    return pairs, removed, added
+
+
+class LayoutWatcher:
+    """Fed the monitor list every couple of seconds; returns a new layout
+    only once it has differed from the current one and stayed the same for
+    settle_seconds. Plugging, docking, sleep/wake and resolution changes all
+    pass through several in-between layouts, and rebuilding windows for
+    each would flash. An empty list (every display momentarily gone) is
+    never acted on."""
+
+    def __init__(self, monitors, settle_seconds=3.0, clock=time.monotonic):
+        self.current = layout_signature(monitors)
+        self.settle_seconds = settle_seconds
+        self.clock = clock
+        self._pending, self._since = None, None
+
+    def poll(self, monitors):
+        if not monitors:
+            self._pending = None
+            return None
+        sig = layout_signature(monitors)
+        if sig == self.current:
+            self._pending = None
+            return None
+        if sig != self._pending:
+            self._pending, self._since = sig, self.clock()
+            return None
+        if self.clock() - self._since < self.settle_seconds:
+            return None
+        self.current, self._pending = sig, None
+        return monitors
+
+
+def pin_health(windows, is_pinned):
+    """(dead, unpinned): windows whose Tk window no longer exists (its
+    parent - Explorer's desktop window - was destroyed, which takes child
+    windows with it), and live windows that were pinned but aren't any more.
+    is_pinned(window) -> bool is only asked about pinned, live windows."""
+    dead = [w for w in windows if not w.alive()]
+    unpinned = [w for w in windows if w not in dead and w.pinned_parent and not is_pinned(w)]
+    return dead, unpinned
 
 
 def dominant_colors(img, max_colors=6):
@@ -1206,10 +1311,7 @@ class StreamWorker:
 
     def __init__(self, get_cfg, monitors, on_screen, post, fetcher_factory=None):
         self.get_cfg = get_cfg
-        self.monitor_count = len(monitors)
-        # Render at the largest monitor's size; fit_to_screen handles the rest.
-        biggest = max(monitors, key=lambda m: m["width"] * m["height"])
-        self.target_size = (biggest["width"], biggest["height"])
+        self.update_monitors(monitors)
         self.on_screen = on_screen          # callable -> paths currently shown (never evicted)
         self.post = post
         self.jobs = queue.Queue()
@@ -1217,6 +1319,14 @@ class StreamWorker:
         self._fetcher, self._fetcher_key = None, None
         self._failing_since = None
         self._thread = threading.Thread(target=self._run, daemon=True, name="stream_worker")
+
+    def update_monitors(self, monitors):
+        """Called again when monitors come or go. Plain attribute swaps, so
+        the worker thread sees either the old values or the new ones."""
+        self.monitor_count = len(monitors)
+        # Render at the largest monitor's size; fit_to_screen handles the rest.
+        biggest = max(monitors, key=lambda m: m["width"] * m["height"])
+        self.target_size = (biggest["width"], biggest["height"])
 
     def start(self):
         self._thread.start()
@@ -1231,7 +1341,8 @@ class StreamWorker:
 
     def fetcher(self):
         cfg = self.get_cfg()
-        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""))
+        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""),
+               self.target_size)
         if key != self._fetcher_key:
             import stream
 
@@ -1462,6 +1573,8 @@ def _user32():
     u.GetWindowTextW.restype = ctypes.c_int
     u.IsWindowVisible.argtypes = [w.HWND]
     u.IsWindowVisible.restype = w.BOOL
+    u.IsWindow.argtypes = [w.HWND]
+    u.IsWindow.restype = w.BOOL
     # 64-bit Python needs the *Ptr variants; 32-bit user32 only exports the plain ones.
     u.GetLong = getattr(u, "GetWindowLongPtrW", None) or u.GetWindowLongW
     u.SetLong = getattr(u, "SetWindowLongPtrW", None) or u.SetWindowLongW
@@ -1486,10 +1599,12 @@ def _user32():
     return u
 
 
-def list_monitors():
+def list_monitors(fallback=True):
     """Every monitor's rectangle in virtual-screen pixels, from Win32 - not
     Tkinter, whose winfo_screenwidth/height only describe the primary
-    monitor on Windows. Returns [{left, top, width, height, primary}]."""
+    monitor on Windows. Returns [{left, top, width, height, primary}].
+    fallback=False returns [] when Windows reports no monitors (mid-way
+    through a display change) instead of guessing one."""
     if sys.platform != "win32":
         return [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
 
@@ -1512,6 +1627,8 @@ def list_monitors():
         return True
 
     user32.EnumDisplayMonitors(None, None, user32.MONITORENUMPROC(callback), 0)
+    if not monitors and not fallback:
+        return []
     if not monitors:
         monitors = [{"left": 0, "top": 0, "width": user32.GetSystemMetrics(0),
                      "height": user32.GetSystemMetrics(1), "primary": True}]
@@ -1655,7 +1772,20 @@ def send_to_bottom(hwnd, monitor):
                         monitor["height"], SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED)
 
 
-def pin_all(windows, strategy="auto"):
+def is_pinned(win):
+    """Still a child of the desktop window it was pinned into, and that
+    window still exists (Explorer restarting replaces it)."""
+    user32 = _user32()
+    parent = win.pinned_parent
+    return bool(user32.IsWindow(parent)) and user32.GetAncestor(win.hwnd(), GA_PARENT) == parent
+
+
+def desktop_host_available():
+    """Quick check, no waiting: has Explorer's wallpaper layer appeared?"""
+    return find_desktop_host(attempts=1, delay_seconds=0)[0] is not None
+
+
+def pin_all(windows, strategy="auto", attempts=10):
     """strategy (host_config.json "pin_strategy"):
       auto    - workerw on the classic layout and on 24H2+
       workerw - child of the WorkerW wallpaper layer
@@ -1663,16 +1793,21 @@ def pin_all(windows, strategy="auto"):
                 beneath the icon layer (SHELLDLL_DefView)
       none    - don't pin; plain windows behind everything else
     Re-runs live when the setting changes, so alternatives can be tried
-    without restarting."""
+    without restarting, and again whenever monitors change or Explorer
+    restarts. Sets each window's pinned_parent (None when it fell back).
+    Returns False when no desktop host was found (Explorer not up yet) -
+    worth retrying later - and True otherwise."""
+    for win in windows:
+        win.pinned_parent = None
     if sys.platform != "win32":
         log.info("Not on Windows - skipping desktop pinning.")
-        return
+        return True
     if strategy not in PIN_STRATEGIES:
         log.warning("Unknown pin_strategy %r - using auto", strategy)
         strategy = "auto"
     user32 = _user32()
     build = sys.getwindowsversion().build
-    host, layout = (None, None) if strategy == "none" else find_desktop_host()
+    host, layout = (None, None) if strategy == "none" else find_desktop_host(attempts=attempts)
     log.info("Pinning: strategy=%s, layout=%s, Windows build %d", strategy, layout, build)
     for line in describe_desktop():
         log.info("  desktop: %s", line)
@@ -1693,7 +1828,9 @@ def pin_all(windows, strategy="auto"):
 
     for win in windows:
         hwnd = win.hwnd()
+        win.reveal()
         if parent and pin_window(hwnd, parent, win.monitor, insert_after, layered):
+            win.pinned_parent = parent
             log.info("Window %d pinned into %s (layered=%s)", win.index, _class_name(parent), layered)
         else:
             if parent:
@@ -1702,6 +1839,7 @@ def pin_all(windows, strategy="auto"):
             send_to_bottom(hwnd, win.monitor)
     for line in describe_desktop():
         log.info("  desktop after: %s", line)
+    return bool(host) or strategy == "none"
 
 
 def acquire_single_instance(wait_seconds=0):
@@ -1749,7 +1887,10 @@ class MonitorWindow:
     """A borderless window covering one monitor. Display only - what to
     show and when is Rotator's job. Only the primary monitor feeds RGB."""
 
-    def __init__(self, tk_root, index, monitor, cfg, rgb_worker):
+    def __init__(self, tk_root, index, monitor, cfg, rgb_worker, hidden=False):
+        """hidden: start fully transparent until pin_all reveals it - for
+        windows created while the desktop is in use (a monitor plugged
+        in), which would otherwise flash on top of everything until pinned."""
         import tkinter as tk
 
         self.index = index
@@ -1762,6 +1903,7 @@ class MonitorWindow:
         self.shown_img = None     # whatever frame is actually on screen right now
         self.photo = None
         self._fade_gen = 0
+        self.pinned_parent = None  # desktop window it's a child of, set by pin_all
 
         self.win = tk.Toplevel(tk_root)
         self.win.title(f"{WINDOW_TITLE} {index}")
@@ -1770,6 +1912,42 @@ class MonitorWindow:
         self.win.configure(bg="black")
         self.label = tk.Label(self.win, bd=0, highlightthickness=0, bg="black")
         self.label.pack(fill="both", expand=True)
+        self._hidden = hidden
+        if hidden:
+            self.win.attributes("-alpha", 0.0)
+
+    def reveal(self):
+        """Undo hidden=True. Called by pin_all right before pinning, in the
+        same callback, so nothing gets painted in between - and before
+        pin_window, because Tk resetting alpha clears the layered style
+        that pin_window may add back."""
+        if self._hidden:
+            self._hidden = False
+            self.win.attributes("-alpha", 1.0)
+
+    def alive(self):
+        try:
+            if not self.win.winfo_exists():
+                return False
+            # Windows can destroy the native window under Tk (its parent,
+            # Explorer's desktop window, went away) before Tk catches up.
+            return sys.platform != "win32" or bool(_user32().IsWindow(int(self.win.wm_frame(), 16)))
+        except Exception:  # TclError: the Tk window is gone
+            return False
+
+    def retarget(self, index, monitor):
+        """Same screen, new position in the list (and maybe it just became,
+        or stopped being, the primary)."""
+        self.index = index
+        self.monitor = monitor
+        self.is_primary = monitor["primary"]
+
+    def destroy(self):
+        self._fade_gen += 1  # stops any fade in progress
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
 
     def hwnd(self):
         """The outer (wrapper) window handle - the one to reparent. More
@@ -1822,7 +2000,7 @@ class MonitorWindow:
         frames = [0]
 
         def step():
-            if gen != self._fade_gen:
+            if gen != self._fade_gen or not self.alive():
                 return
             frame_start = time.monotonic()
             progress = (frame_start - began) / duration
@@ -2109,7 +2287,7 @@ def main():
     def apply_cfg(new_cfg):
         old = state["cfg"]
         if new_cfg.get("pin_strategy", "auto") != old.get("pin_strategy", "auto"):
-            pin_all(windows, new_cfg.get("pin_strategy", "auto"))
+            pin_state["host"] = pin_all(windows, new_cfg.get("pin_strategy", "auto"))
         state["cfg"] = new_cfg
         rotation_keys = ("rotation_mode", "cascade_seconds", "interval_seconds")
         if any(new_cfg.get(k) != old.get(k) for k in rotation_keys):
@@ -2268,6 +2446,78 @@ def main():
         elif name == "quit":
             shutdown()
 
+    pin_state = {"host": True}
+    layout_watcher = LayoutWatcher(monitors)
+
+    def repin(attempts=3):
+        pin_state["host"] = pin_all(windows, state["cfg"].get("pin_strategy", "auto"), attempts=attempts)
+
+    def rebuild_windows(new_monitors, reason):
+        """Brings the windows in line with new_monitors: windows on screens
+        that are unchanged (and still alive) keep their card, gone screens'
+        windows close, new screens get a window - created invisible, pinned,
+        then given a card. A window that died with Explorer comes back
+        showing the card it had."""
+        log.info("Monitors changed (%s): %s", reason, new_monitors)
+        live = [w for w in windows if w.alive()]
+        pairs, _, added = match_monitors([w.monitor for w in live], new_monitors)
+        kept = {j: live[i] for i, j in pairs}
+        lost_cards = {monitor_key(w.monitor): rotator.on_screen.get(w)
+                      for w in windows if w not in kept.values()}
+        for w in windows:
+            if w not in kept.values():
+                w.destroy()
+        new_windows = []
+        for j, m in enumerate(new_monitors):
+            if j in kept:
+                kept[j].retarget(j, m)
+                new_windows.append(kept[j])
+            else:
+                new_windows.append(MonitorWindow(root, j, m, state["cfg"], rgb_worker, hidden=True))
+        windows[:] = new_windows
+        fresh = rotator.set_windows(windows)
+        scryfall_held.intersection_update(windows)
+        stream_worker.update_monitors(new_monitors)
+
+        def pin_and_fill():
+            if stopping["done"]:
+                return
+            repin()
+            empty = []
+            for w in fresh:
+                card = lost_cards.get(monitor_key(w.monitor))
+                if card is not None and Path(card).exists():
+                    rotator.place(w, card)
+                else:
+                    empty.append(w)
+            if empty:
+                rotator.fill(empty)
+            for w in windows:
+                w.push_current_color()  # the primary may have moved
+
+        # Give Tk a moment to map the new windows before reparenting them
+        # (same as at startup); they're transparent until then.
+        root.after(300, pin_and_fill)
+
+    def check_display():
+        """Every ~2s: monitor layout, and whether our windows are still
+        pinned (Explorer restarting destroys or orphans them)."""
+        layout = layout_watcher.poll(list_monitors(fallback=False))
+        if layout:
+            rebuild_windows(layout, "layout")
+            return
+        dead, unpinned = pin_health(windows, is_pinned)
+        if dead:
+            log.warning("%d wallpaper window(s) were destroyed (Explorer restarted?) - recreating", len(dead))
+            rebuild_windows(list_monitors(), "windows lost")
+        elif unpinned:
+            log.warning("%d wallpaper window(s) came loose from the desktop (Explorer restarted?) - re-pinning",
+                        len(unpinned))
+            repin()
+        elif not pin_state["host"] and desktop_host_available():
+            log.info("Desktop wallpaper layer is available now - pinning")
+            repin()
+
     def notify(message):
         log.info("Notify: %s", message)
         if tray["icon"] is not None:
@@ -2321,6 +2571,11 @@ def main():
             log.info("Quit requested by %s", QUIT_REQUEST_PATH.name)
             shutdown()
             return
+        if beats["n"] % 13 == 0 and sys.platform == "win32":  # ~2s
+            try:
+                check_display()
+            except Exception:
+                log.exception("Display check failed")
         if beats["n"] % 33 == 0 and tray["icon"] is not None:  # ~5s: follow taskbar theme changes
             light = taskbar_is_light()
             if light != tray["light"]:
@@ -2330,7 +2585,7 @@ def main():
 
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
-    root.after(300, lambda: pin_all(windows, cfg.get("pin_strategy", "auto")))
+    root.after(300, lambda: pin_state.update(host=pin_all(windows, cfg.get("pin_strategy", "auto"))))
     rotator.start(first_delay_ms=500)
     threading.Thread(target=watch_config, args=(lambda c: UI_ACTIONS.put(("reload", c)),),
                      daemon=True, name="watch_config").start()

@@ -614,7 +614,7 @@ def test_crossfade_finishes_on_time_on_a_slow_machine(monkeypatch):
     monkeypatch.setattr(Image, "blend", lambda a, b, alpha: alphas.append(alpha) or b)
 
     queue = []
-    win = types.SimpleNamespace(after=lambda ms, fn: queue.append((ms, fn)))
+    win = types.SimpleNamespace(after=lambda ms, fn: queue.append((ms, fn)), winfo_exists=lambda: 1)
     mw = object.__new__(host_app.MonitorWindow)
     shown = []
 
@@ -1058,3 +1058,124 @@ def test_check_posts_result_and_manual_up_to_date_message():
     w, posted, _ = _update_worker(Checker({"label": "v2", "detail": "d", "id": "v2"}))
     w._check(manual=False)
     assert posted == [("update_found", {"label": "v2", "detail": "d", "id": "v2"})]
+
+
+# --- monitors coming and going -------------------------------------------
+
+def _mon(left, width=1920, height=1080, primary=False, top=0):
+    return {"left": left, "top": top, "width": width, "height": height, "primary": primary}
+
+
+def test_match_monitors_by_geometry():
+    old = [_mon(0, primary=True), _mon(1920)]
+    new = [_mon(1920, primary=True), _mon(-2560, width=2560, height=1440), _mon(0)]
+    pairs, removed, added = host_app.match_monitors(old, new)
+    assert sorted(pairs) == [(0, 2), (1, 0)]  # primary flag isn't part of identity
+    assert removed == [] and added == [1]
+    # Resolution change: same place, different size = remove + add.
+    pairs, removed, added = host_app.match_monitors([_mon(0)], [_mon(0, width=2560, height=1440)])
+    assert (pairs, removed, added) == ([], [0], [0])
+
+
+def test_layout_watcher_waits_for_a_stable_layout():
+    clock = {"t": 0.0}
+    w = host_app.LayoutWatcher([_mon(0, primary=True), _mon(1920)], settle_seconds=3, clock=lambda: clock["t"])
+    assert w.poll([_mon(0, primary=True), _mon(1920)]) is None   # unchanged
+    assert w.poll([]) is None                                    # never act on "no monitors"
+    one = [_mon(0, primary=True)]
+    assert w.poll(one) is None                                   # change seen, settling
+    clock["t"] = 2
+    assert w.poll(one) is None
+    clock["t"] = 2.5
+    flicker = [_mon(0, primary=True), _mon(1920, width=1280, height=720)]
+    assert w.poll(flicker) is None                               # changed again: settle restarts
+    clock["t"] = 5
+    assert w.poll(one) is None
+    clock["t"] = 8.1
+    assert w.poll(one) == one
+    assert w.poll(one) is None                                   # applied once
+    # Only the primary moving is a change too.
+    clock["t"] = 9
+    swapped = [_mon(0)]
+    swapped[0]["primary"] = False
+    assert w.poll(swapped) is None
+    clock["t"] = 13
+    assert w.poll(swapped) == swapped
+
+
+def test_layout_watcher_ignores_a_blip_that_returns():
+    clock = {"t": 0.0}
+    layout = [_mon(0, primary=True), _mon(1920)]
+    w = host_app.LayoutWatcher(layout, settle_seconds=3, clock=lambda: clock["t"])
+    w.poll([_mon(0, primary=True)])
+    clock["t"] = 2
+    assert w.poll(layout) is None
+    clock["t"] = 10
+    assert w.poll(layout) is None
+
+
+def test_pin_health():
+    class W:
+        def __init__(self, alive, parent, pinned):
+            self._alive, self.pinned_parent, self.pinned = alive, parent, pinned
+
+        def alive(self):
+            return self._alive
+
+    ok, dead, loose, never = W(True, 1, True), W(False, 1, True), W(True, 1, False), W(True, None, False)
+    asked = []
+    result = host_app.pin_health([ok, dead, loose, never], lambda w: asked.append(w) or w.pinned)
+    assert result == ([dead], [loose])
+    assert never not in asked and dead not in asked
+
+
+def test_rotator_set_windows_drops_gone_and_fills_new(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(10)])
+    rot.start()
+    sched.run()
+    rot.held.add(wins[1])
+    rot.queued[wins[1]] = tmp_path / "Card0 [S-0] 00000000.jpg"
+    new = _Win(2, 3840)
+    added = rot.set_windows([wins[0], new])
+    assert added == [new]
+    assert wins[1] not in rot.on_screen and wins[1] not in rot.held and wins[1] not in rot.queued
+    assert [w.index for w in rot.order] == [0, 2]
+    before = list(wins[0].shown)
+    rot.fill(added)
+    assert len(new.shown) == 1 and new.shown[0] != wins[0].shown[-1]
+    assert wins[0].shown == before                       # the unchanged monitor kept its card
+    sched.run()
+    assert len(new.shown) == 2 and len(wins[0].shown) == len(before) + 1   # in the sync cycle now
+    assert len(sched.timers) == 1
+
+
+def test_rotator_set_windows_cascade_timers(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(10)],
+                                      cfg={"rotation_mode": "cascade"})
+    rot.start()
+    assert len(sched.timers) == 2
+    new = _Win(2, 3840)
+    rot.set_windows([wins[0], new])
+    assert len(sched.timers) == 2                        # gone window's timer cancelled, new one added
+    assert new in rot._timers and wins[1] not in rot._timers
+
+
+def test_rotator_place_restores_a_card(tmp_path):
+    rot, wins, sched, _, _ = _rotator(tmp_path, [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(4)])
+    card = tmp_path / "Card2 [S-2] 00000002.jpg"
+    rot.place(wins[0], card)
+    assert wins[0].shown == [card.name] and rot.on_screen[wins[0]] == card
+    assert sched.timers == {}
+
+
+def test_stream_worker_update_monitors_rebuilds_fetcher():
+    made = []
+    cfg = {**host_app.DEFAULTS}
+    w = host_app.StreamWorker(lambda: cfg, [_mon(0, primary=True)], lambda: [], lambda a: None,
+                              fetcher_factory=lambda *a, **k: made.append(k["target_size"]) or object())
+    w.fetcher()
+    w.fetcher()
+    w.update_monitors([_mon(0, primary=True), _mon(1920, width=3840, height=2160)])
+    assert w.monitor_count == 2
+    w.fetcher()
+    assert made == [(1920, 1080), (3840, 2160)]

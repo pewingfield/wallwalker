@@ -10,7 +10,9 @@ colors of the card on screen.
   or as a full local library.
 - **One card per monitor**, behind your desktop icons. Monitors change
   together or in a cascade; **double-faced cards** show their front on one
-  monitor and their back on the next.
+  monitor and their back on the next. Plugging in, unplugging or
+  rearranging monitors is picked up on the fly (a few seconds after the
+  layout settles), and it recovers by itself if Explorer restarts.
 - **RGB sync**: the primary monitor's dominant color drives Razer devices
   (through Synapse) and everything OpenRGB supports. Off by default, and
   when you turn it off your normal lighting comes back.

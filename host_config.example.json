@@ -36,5 +36,6 @@
   "overlay_margin": 1.0,
   "overlay_background": "blur",
   "overlay_avoid_taskbar": true,
-  "overlay_frame": "none"
+  "overlay_frame": "none",
+  "overlay_frame_layout": "sides"
 }

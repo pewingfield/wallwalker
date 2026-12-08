@@ -122,7 +122,7 @@ def _noise(size, cells, seed):
     return small.resize(size, Image.BICUBIC).filter(ImageFilter.GaussianBlur(max(size) / cells / 3))
 
 
-@functools.lru_cache(maxsize=48)
+@functools.lru_cache(maxsize=24)
 def frame_texture(size, kind, style, seed=0):
     """The frame's surface: mottled (retro), marbled (classic) or a soft
     sheen (modern eras)."""
@@ -142,7 +142,7 @@ def frame_texture(size, kind, style, seed=0):
         px = band.load()
         for y in range(0, h, 2):
             for x in range(0, w, 2):
-                v = int(127 + 127 * math.sin((x * 0.6 + y) / max(8, w / 40) + warp[x, y] / 18))
+                v = int(127 + 127 * math.sin((x * 0.6 + y) / max(8, max(w, h) / 40) + warp[x, y] / 18))
                 px[x, y] = v
                 if x + 1 < w:
                     px[x + 1, y] = v
@@ -350,3 +350,54 @@ def draw_framed(canvas, art, info, style, show, area):
     canvas.paste(shadow, (x - 30 + 6, y - 30 + 10), shadow)
     canvas.paste(framed, (x, y), framed)
     return canvas
+
+
+def draw_side_borders(art, info, style, size):
+    """The art as large as the screen allows, with the empty bars beside it
+    (or above and below it, on a portrait screen) filled with the card's
+    frame in the given era's style - the colored border of the card, run
+    out to the edges of the monitor. Returns an RGB image of size."""
+    style = resolve_style(style, info)
+    art = art.convert("RGB")
+    W, H = size
+    scale = min(W / art.width, H / art.height)
+    aw, ah = max(1, round(art.width * scale)), max(1, round(art.height * scale))
+    ax, ay = (W - aw) // 2, (H - ah) // 2
+    kind = frame_kind(info)
+    canvas = Image.new("RGB", size)
+    if style:
+        # Texture only the bars (a full-screen texture would be slow for
+        # the marble and heavy to cache): one strip per side, the second
+        # mirrored so the two don't look copy-pasted.
+        if ax > 0:
+            strip = frame_texture((ax + 1, H), kind, style, 7)
+            canvas.paste(strip, (0, 0))
+            canvas.paste(strip.transpose(Image.FLIP_LEFT_RIGHT), (W - ax - 1, 0))
+        if ay > 0:
+            strip = frame_texture((W, ay + 1), kind, style, 7)
+            canvas.paste(strip, (0, 0))
+            canvas.paste(strip.transpose(Image.FLIP_TOP_BOTTOM), (0, H - ay - 1))
+    canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
+    if style is None or (aw >= W and ah >= H):
+        return canvas
+
+    # The art window's edge, where it meets the frame, as each era drew it.
+    edge = max(2, min(W, H) // 360)
+    box = (ax - 1, ay - 1, ax + aw, ay + ah)
+    if style == "classic":
+        _bevel(canvas, (box[0] - edge * 3, box[1] - edge * 3, box[2] + edge * 3, box[3] + edge * 3), edge * 3,
+               light=(255, 255, 255, 110), dark=(0, 0, 0, 150))
+    elif style == "retro":
+        _bevel(canvas, (box[0] - edge * 3, box[1] - edge * 3, box[2] + edge * 3, box[3] + edge * 3), edge * 2,
+               light=(0, 0, 0, 100), dark=(255, 255, 255, 70))
+    # A soft shadow cast by the frame onto its own surface, then the line.
+    shade = Image.new("L", size, 0)
+    ImageDraw.Draw(shade).rectangle((box[0] - edge * 2, box[1] - edge * 2, box[2] + edge * 2, box[3] + edge * 2),
+                                    fill=110)
+    shade = shade.filter(ImageFilter.GaussianBlur(edge * 4))
+    dark = Image.new("RGB", size, (0, 0, 0))
+    framed = Image.composite(dark, canvas, shade)
+    framed.paste(canvas.crop((ax, ay, ax + aw, ay + ah)), (ax, ay))
+    line = (18, 18, 18, 255) if style in ("modern", "m2003") else (24, 20, 18, 235)
+    ImageDraw.Draw(framed, "RGBA").rectangle(box, outline=line, width=edge)
+    return framed

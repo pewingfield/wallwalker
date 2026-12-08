@@ -1100,6 +1100,7 @@ OVERLAY_DEFAULTS = {
     "margin": 1.0,                   # distance-from-edge multiplier
     "background": "blur",            # around the art: "blur", "color" or "black"
     "frame": "none",                 # card-style frame: see frames.FRAME_STYLES
+    "frame_layout": "sides",         # "sides": frame fills the bars beside the art; "card": a card's top half
 }
 OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
 
@@ -1166,6 +1167,8 @@ def overlay_style(style):
         s["background"] = OVERLAY_DEFAULTS["background"]
     if s["frame"] not in ("none", "card", "modern", "m2003", "retro", "classic"):
         s["frame"] = "none"
+    if s["frame_layout"] not in ("sides", "card"):
+        s["frame_layout"] = "sides"
     for corner in ("caption_corner", "mana_corner"):
         if s[corner] not in OVERLAY_CORNERS:
             s[corner] = OVERLAY_DEFAULTS[corner]
@@ -1280,13 +1283,17 @@ def render_to_canvas(art, target_size, fill_style, with_art=True):
 
 
 def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
-    """The full wallpaper for one monitor: background + art + overlay, or
-    background + the art in a card-style frame (frames.py)."""
+    """The full wallpaper for one monitor: art, the space around it
+    (background, or a card-style frame run out to the screen edges), and
+    the overlay text - or, with frame_layout "card", the art inside the
+    top half of a card (frames.py)."""
     s = overlay_style(style)
     size = tuple(size)
     if s["frame"] != "none":
         import frames
 
+        if frames.resolve_style(s["frame"], info) and s["frame_layout"] == "sides":
+            return draw_overlay(frames.draw_side_borders(art, info, s["frame"], size), info, s, insets)
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])

@@ -114,6 +114,7 @@ DEFAULTS = {
     "overlay_margin": 1.0,       # distance from the screen edge
     "overlay_background": "blur",  # around the art: blur | color | black
     "overlay_frame": "none",     # none | card (its own era) | modern | m2003 | retro | classic
+    "overlay_frame_layout": "sides",  # sides: frame fills the bars beside the art | card: a card's top half
     "overlay_avoid_taskbar": True,
 }
 
@@ -2227,7 +2228,8 @@ class CardPicker:
 CORNER_LABELS = {"bottom-right": "Bottom right", "bottom-left": "Bottom left",
                  "top-right": "Top right", "top-left": "Top left"}
 BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Black"}
-FRAME_LABELS = {"none": "None (text in the corners)", "card": "Card's own era", "modern": "Modern (2015)",
+FRAME_LAYOUT_LABELS = {"sides": "Borders beside the art", "card": "Card layout"}
+FRAME_LABELS = {"none": "None", "card": "Card's own era", "modern": "Modern (2015)",
                 "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)"}
 
 
@@ -2277,6 +2279,7 @@ class AppearanceWindow:
         combo("overlay_caption_corner", "Name and artist", CORNER_LABELS)
         combo("overlay_mana_corner", "Mana cost", CORNER_LABELS)
         combo("overlay_frame", "Card frame", FRAME_LABELS)
+        combo("overlay_frame_layout", "Frame layout", FRAME_LAYOUT_LABELS)
         combo("overlay_background", "Background", BACKGROUND_LABELS)
 
         def slider(key, label, lo, hi):

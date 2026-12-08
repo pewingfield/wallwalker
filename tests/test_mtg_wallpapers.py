@@ -183,9 +183,21 @@ def test_framed_wallpaper_fits_the_screen_and_clears_the_taskbar(style, monkeypa
     monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content", lambda *a: None)
     art = Image.new("RGB", (626, 457), (200, 30, 30))
     info = {"name": "Mox Ruby", "artist": "Dan Frazier", "type_line": "Artifact", "colors": [], "frame": "1993"}
-    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": style, "background": "black",
-                                                                     "mana_cost": False}, insets=(0, 0, 0, 100))
+    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": style, "frame_layout": "card",
+                                                                     "background": "black", "mana_cost": False}, insets=(0, 0, 0, 100))
     assert out.size == (1920, 1080)
     rows = [y for y in range(1080) if out.crop((0, y, 1920, y + 1)).getextrema() != ((0, 0), (0, 0), (0, 0))]
     assert rows and rows[-1] < 1080 - 100                     # nothing drawn over the taskbar
     assert out.getpixel((960, 500))[0] > 150                  # the art is in the middle
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])   # bars at the sides, or above and below
+def test_side_borders_fill_the_bars_with_the_frame(size, monkeypatch):
+    monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content", lambda *a: None)
+    art = Image.new("RGB", (626, 457), (250, 250, 250))
+    info = {"name": "", "colors": ["U"], "type_line": "Creature"}
+    out = mtg_wallpapers.compose_wallpaper(art, size, info, {"frame": "modern", "frame_layout": "sides"})
+    assert out.size == size
+    corner = out.getpixel((3, 3))
+    assert corner[2] > corner[0] + 60                     # blue frame where the black bar would be
+    assert min(out.getpixel((size[0] // 2, size[1] // 2))) > 240   # the art, untouched, in the middle

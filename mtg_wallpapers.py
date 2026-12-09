@@ -1435,7 +1435,18 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             # Future Sight shows the mana cost down its own lane, never in a corner.
             future = frames.resolve_style(s["frame"], info) == "future"
             img = frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"], s["mana_cost"])
-            return draw_overlay(img, info, {**s, "mana_cost": False} if future else s, insets)
+            # The text goes on the art, as on a card: over the frame's bars
+            # (pale for white, gold and land frames, under the legendary
+            # crown) it can be hard to read.
+            W, H = size
+            scale = min(W / art.width, H / art.height)
+            aw, ah = round(art.width * scale), round(art.height * scale)
+            box = ((W - aw) // 2, (H - ah) // 2, (W - aw) // 2 + aw, (H - ah) // 2 + ah)
+            box_insets = (max(0, insets[0] - box[0]), max(0, insets[1] - box[1]),
+                          max(0, insets[2] - (W - box[2])), max(0, insets[3] - (H - box[3])))
+            region = draw_overlay(img.crop(box), info, {**s, "mana_cost": False} if future else s, box_insets)
+            img.paste(region, box[:2])
+            return img
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
@@ -1567,6 +1578,17 @@ def fetch_bulk_manifest():
     raise RuntimeError(f"Bulk data type '{BULK_TYPE}' not found")
 
 
+def progress(text="", end="\n"):
+    """Console progress. Never fatal: run without a console (the app's
+    background refresh), or after the app reading our output has exited
+    (an update restarts it), stdout can be gone - writing then raises
+    OSError, which must not kill the download."""
+    try:
+        print(text, end=end, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def download_bulk_json(bulk_info, dest):
     # Scryfall retired the plain-JSON download_uri; bulk data is now
     # gzip-compressed JSONL only, via jsonl_download_uri. We just stream
@@ -1588,10 +1610,10 @@ def download_bulk_json(bulk_info, dest):
                 if total:
                     pct = downloaded * 100 // total
                     if pct != last_pct and pct % 5 == 0:
-                        print(f"\rBulk data: {pct:3d}% ({downloaded // 1024 // 1024}/{total // 1024 // 1024} MB)", end="", flush=True)
+                        progress(f"\rBulk data: {pct:3d}% ({downloaded // 1024 // 1024}/{total // 1024 // 1024} MB)", end="")
                         last_pct = pct
         tmp.replace(dest)
-    print()
+    progress()
     logging.info("Bulk data saved to %s", dest)
 
 
@@ -1747,17 +1769,26 @@ def main():
     # cached file matches one of the id prefixes above, wipe it so the
     # normal download loop below regenerates it with the fix applied.
     # Cheap even with an empty override dict, so this always runs.
-    if MANUAL_ROTATION_OVERRIDES:
-        fixed = 0
-        for id_prefix in MANUAL_ROTATION_OVERRIDES:
-            for fp in IMAGES_DIR.glob(f"*{id_prefix}.jpg"):
-                try:
-                    fp.unlink()
-                    fixed += 1
-                except Exception as exc:
-                    logging.warning("Could not remove %s for rotation fix: %s", fp.name, exc)
-        if fixed:
-            logging.info("Removed %d file(s) matching manual rotation overrides for re-render", fixed)
+    # Only overrides that are new or changed since the last run (recorded
+    # in state); before that was recorded, every override in place had
+    # been applied already.
+    applied = state.get("rotation_overrides_applied")
+    if applied is None:
+        applied = dict(MANUAL_ROTATION_OVERRIDES)
+    fixed = 0
+    for id_prefix, rotation in MANUAL_ROTATION_OVERRIDES.items():
+        if applied.get(id_prefix) == rotation:
+            continue
+        for fp in IMAGES_DIR.glob(f"*{id_prefix}.jpg"):
+            try:
+                fp.unlink()
+                fixed += 1
+            except Exception as exc:
+                logging.warning("Could not remove %s for rotation fix: %s", fp.name, exc)
+    state["rotation_overrides_applied"] = dict(MANUAL_ROTATION_OVERRIDES)
+    save_state(state)
+    if fixed:
+        logging.info("Removed %d file(s) matching manual rotation overrides for re-render", fixed)
 
     # Same idea for MANUAL_SKIP_IDS: remove any already-cached file for a
     # newly-excluded card immediately, without waiting for (or forcing) a
@@ -1782,7 +1813,9 @@ def main():
     # wipe any of those so they regenerate - this is a display-only
     # change for an identifiable subset of cards, not a pixel-format
     # change for everything, so it doesn't need a full schema wipe.
-    printed_name_removed = 0
+    # The name is stored in the file's card info, so a fix is a lossless
+    # info patch, not a re-download - and only where the name differs.
+    renamed = 0
     for card in cards:
         has_printed_name = bool(card.get("printed_name")) or any(
             f.get("printed_name") for f in card.get("card_faces", [])
@@ -1791,14 +1824,14 @@ def main():
             continue
         for tgt in image_targets(card):
             fp = IMAGES_DIR / tgt["filename"]
-            if fp.exists():
-                try:
-                    fp.unlink()
-                    printed_name_removed += 1
-                except Exception as exc:
-                    logging.warning("Could not remove %s for printed_name fix: %s", fp.name, exc)
-    if printed_name_removed:
-        logging.info("Removed %d file(s) with a printed_name to pick up the display-name fix", printed_name_removed)
+            if not fp.exists():
+                continue
+            info = read_card_info(fp)
+            if info is not None and info.get("name") != tgt["name"]:
+                if patch_card_info(fp, {**info, **card_info_fields(tgt)}):
+                    renamed += 1
+    if renamed:
+        logging.info("Updated the displayed name in %d wallpaper(s)", renamed)
 
     todo, rerenders = [], []
     rerender_pending = state.get("rerender_pending", False)
@@ -1856,9 +1889,9 @@ def main():
                     rate = i / elapsed if elapsed > 0 else 0
                     eta = (total - i) / rate if rate > 0 else 0
                     pct = i * 100 // total
-                    print(f"\r[{pct:3d}%] {i}/{total} - ok:{successes} skip:{skipped} err:{errors} - {rate:.1f}/s, ETA {int(eta // 60)}m{int(eta % 60):02d}s", end="", flush=True)
-        print()
-        print()
+                    progress(f"\r[{pct:3d}%] {i}/{total} - ok:{successes} skip:{skipped} err:{errors} - {rate:.1f}/s, ETA {int(eta // 60)}m{int(eta % 60):02d}s", end="")
+        progress()
+        progress()
         logging.info("Complete: %d downloaded, %d skipped, %d errors in %.1fs",
                      successes, skipped, errors, time.time() - started)
         state["last_total"] = successes + skipped

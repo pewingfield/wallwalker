@@ -483,3 +483,28 @@ def test_land_trim_follows_the_mana_it_makes(info, accent):
 
 def test_frame_info_records_produced_mana():
     assert mtg_wallpapers._frame_info({"produced_mana": ["U", "B"]})["produced_mana"] == ["U", "B"]
+
+
+def test_progress_survives_a_closed_stdout(monkeypatch):
+    class Gone:
+        def write(self, _):
+            raise OSError(22, "Invalid argument")
+
+        def flush(self):
+            raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr("sys.stdout", Gone())
+    mtg_wallpapers.progress("\r[ 50%]", end="")   # must not raise
+
+
+def test_side_border_caption_sits_on_the_art():
+    art = Image.new("RGB", (626, 457), (40, 40, 40))
+    info = {"name": "Tocasia, Dig Site Mentor", "artist": "Lie Setiawan", "colors": ["W"], "type_line": "Legendary Creature",
+            "frame": "2015", "frame_effects": ["legendary"], "border_color": "black"}
+    style = {"frame": "card", "caption_corner": "top-right", "mana_cost": False, "set_symbol": False}
+    with_text = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, style)
+    without = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {**style, "name": False, "artist": False})
+    bar = 1920 - round(626 * 1080 / 457)
+    right_bar = (1920 - bar // 2, 0, 1920, 1080)
+    assert with_text.crop(right_bar).tobytes() == without.crop(right_bar).tobytes()   # nothing on the frame
+    assert with_text.tobytes() != without.tobytes()

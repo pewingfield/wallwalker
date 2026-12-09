@@ -423,10 +423,13 @@ def _apply_variant(img, variant, base, seed):
         return Image.composite(img, pale, _vertical_fade(size, 170, 20))
     if variant == "colorshifted":
         # Planar Chaos: smooth, airbrushed color with flowing swirls.
-        img = img.filter(ImageFilter.GaussianBlur(max(2, min(size) // 60)))
-        light = tuple(min(255, int(c * 1.3 + 40)) for c in base)
-        img = _shade(img, _ridges(_noise(size, 6, seed + 26), 3).filter(ImageFilter.GaussianBlur(2)), light, 0.45)
-        return _shade(img, _ridges(_noise(size, 11, seed + 27), 4), tuple(int(c * 0.6) for c in base), 0.25)
+        img = img.filter(ImageFilter.GaussianBlur(max(3, min(size) // 25)))
+        light = tuple(min(255, int(c * 1.35 + 60)) for c in base)
+        dark = tuple(int(c * 0.5) for c in base)
+        swirl = _ridges(_noise(size, 5, seed + 26), 3).filter(ImageFilter.GaussianBlur(3))
+        img = _shade(img, swirl, light, 0.75)
+        img = _shade(img, _ridges(_noise(size, 9, seed + 27), 4).filter(ImageFilter.GaussianBlur(1.5)), dark, 0.45)
+        return _shade(img, _vertical_fade(size, 90, 0), light, 0.5)
     if variant == "miracle":
         # The miracle frame: a pale glow bursting from the top.
         glow = _vertical_fade(size, 200, 0)
@@ -925,14 +928,31 @@ def screen_border(canvas, info, sides=True, ends=False):
     band = max(6, min(W, H) // 55)
     d = ImageDraw.Draw(canvas)
     inner = tuple(int(c * 0.55) for c in color)
+    metallic = info.get("border_color") in ("silver", "gold")
+
+    def strip(length, horizontal):
+        """One band. Silver and gold get a polished sheen: a bright line
+        down the middle of the band, falling off to its edges, so they read
+        as metal and not a flat gray or tan."""
+        if not metallic:
+            return Image.new("RGB", (band, length) if not horizontal else (length, band), color)
+        across = Image.linear_gradient("L").resize((1, band)).point(lambda v: 255 - abs(v - 110) * 2)
+        lo = tuple(int(c * 0.62) for c in color)
+        hi = tuple(min(255, int(c * 1.12 + 22)) for c in color)
+        row = Image.composite(Image.new("RGB", (1, band), hi), Image.new("RGB", (1, band), lo), across)
+        img = row.resize((length, band)) if horizontal else row.transpose(Image.ROTATE_90).resize((band, length))
+        return _shade(img, _streaks(img.size, horizontal=horizontal, sigma=60).point(lambda v: max(0, v - 128) * 2),
+                      hi, 0.35)
     if sides:
-        d.rectangle((0, 0, band - 1, H), fill=color)
-        d.rectangle((W - band, 0, W, H), fill=color)
+        left = strip(H, False)
+        canvas.paste(left, (0, 0))
+        canvas.paste(left.transpose(Image.FLIP_LEFT_RIGHT), (W - band, 0))
         d.line((band, 0, band, H), fill=inner, width=max(1, band // 8))
         d.line((W - band - 1, 0, W - band - 1, H), fill=inner, width=max(1, band // 8))
     if ends:
-        d.rectangle((0, 0, W, band - 1), fill=color)
-        d.rectangle((0, H - band, W, H), fill=color)
+        top = strip(W, True)
+        canvas.paste(top, (0, 0))
+        canvas.paste(top.transpose(Image.FLIP_TOP_BOTTOM), (0, H - band))
     return band
 
 

@@ -42,24 +42,28 @@ PALETTES = {
         "B": ((38, 36, 34), (205, 200, 196)), "R": ((205, 64, 38), (242, 216, 200)),
         "G": ((14, 110, 62), (204, 222, 206)), "gold": ((198, 168, 91), (243, 228, 180)),
         "artifact": ((168, 176, 184), (226, 231, 236)), "land": ((146, 112, 78), (232, 216, 194)),
+        "vehicle": ((150, 92, 56), (232, 210, 188)),
     },
     "m2003": {
         "W": ((213, 205, 189), (245, 243, 236)), "U": ((64, 124, 184), (214, 226, 240)),
         "B": ((44, 42, 40), (212, 208, 204)), "R": ((203, 93, 73), (240, 222, 210)),
         "G": ((67, 116, 72), (212, 226, 212)), "gold": ((165, 142, 80), (246, 232, 190)),
         "artifact": ((134, 144, 149), (230, 233, 236)), "land": ((147, 122, 101), (236, 222, 200)),
+        "vehicle": ((140, 92, 60), (234, 214, 194)),
     },
     "retro": {
         "W": ((190, 184, 160), (242, 238, 222)), "U": ((30, 128, 196), (90, 180, 230)),
         "B": ((40, 38, 36), (80, 78, 74)), "R": ((196, 58, 46), (236, 120, 90)),
         "G": ((30, 96, 58), (70, 140, 90)), "gold": ((176, 150, 60), (226, 204, 120)),
         "artifact": ((124, 128, 132), (170, 174, 178)), "land": ((122, 92, 62), (168, 134, 98)),
+        "vehicle": ((128, 84, 54), (176, 126, 90)),
     },
     "classic": {
         "W": ((222, 218, 214), (246, 244, 240)), "U": ((36, 132, 196), (120, 190, 230)),
         "B": ((52, 52, 52), (98, 98, 98)), "R": ((186, 52, 74), (226, 120, 136)),
         "G": ((38, 98, 54), (84, 144, 92)), "gold": ((186, 166, 60), (234, 214, 120)),
         "artifact": ((130, 132, 136), (182, 184, 188)), "land": ((118, 88, 60), (166, 130, 94)),
+        "vehicle": ((124, 82, 52), (172, 124, 88)),
     },
 }
 
@@ -69,6 +73,7 @@ PALETTES["future"] = {
     "B": ((46, 42, 46), (196, 190, 192)), "R": ((182, 62, 42), (238, 208, 194)),
     "G": ((36, 104, 58), (196, 218, 198)), "gold": ((176, 148, 74), (236, 222, 180)),
     "artifact": ((140, 150, 160), (222, 228, 234)), "land": ((132, 102, 72), (228, 212, 190)),
+    "vehicle": ((146, 92, 58), (230, 208, 188)),
 }
 
 BORDER_COLORS = {"black": (12, 12, 12), "white": (238, 238, 234), "silver": (170, 172, 176),
@@ -104,6 +109,10 @@ def frame_kind(info):
     """Which palette entry a card's frame uses."""
     type_line = info.get("type_line") or ""
     colors = [c for c in (info.get("colors") or []) if c in "WUBRG"]
+    if not colors and "devoid" in (info.get("frame_effects") or []):
+        # Devoid cards are colorless, but their faded frame shows the
+        # colors of their mana cost.
+        colors = sorted(set(re.findall(r"[WUBRG]", info.get("mana_cost") or "")), key="WUBRG".index)
     front_type = type_line.split("//")[0]
     if "Land" in front_type and not colors:
         return "land"
@@ -111,7 +120,29 @@ def frame_kind(info):
         return colors[0]
     if len(colors) > 1:
         return "gold"
+    if "Vehicle" in front_type:
+        return "vehicle"   # Kaladesh on: colorless vehicles have a copper-brown frame
     return "artifact"
+
+
+# Frame treatments on top of the color, from Scryfall's frame_effects
+# (first match wins): Nyx starfield, snow frost, devoid's faded frame,
+# Planar Chaos' colorshifted frame, the miracle frame's glow.
+VARIANT_EFFECTS = (("nyxtouched", "nyx"), ("enchantment", "nyx"), ("snow", "snow"), ("devoid", "devoid"),
+                   ("colorshifted", "colorshifted"), ("miracle", "miracle"))
+
+
+def frame_variant(info):
+    effects = (info or {}).get("frame_effects") or []
+    for effect, variant in VARIANT_EFFECTS:
+        if effect in effects:
+            return variant
+    return ""
+
+
+def is_legendary(info):
+    """Cards printed with the legendary crown (2015 frame on)."""
+    return "legendary" in ((info or {}).get("frame_effects") or [])
 
 
 HYBRID = re.compile(r"\{[WUBRG]/[WUBRG]\}")
@@ -166,9 +197,14 @@ def _noise(size, cells, seed):
 
 
 @functools.lru_cache(maxsize=24)
-def frame_texture(size, kind, style, seed=0):
+def frame_texture(size, kind, style, seed=0, variant=""):
     """The frame's surface: mottled (retro), marbled (classic) or a soft
-    sheen (modern eras)."""
+    sheen (modern eras), with a frame_variant treatment on top."""
+    tex = _base_texture(size, kind, style, seed)
+    return _apply_variant(tex, variant, PALETTES[style][kind][0], seed) if variant else tex
+
+
+def _base_texture(size, kind, style, seed):
     base, light = PALETTES[style][kind]
     if style in ("modern", "m2003"):
         # Layered mottle (three scales) plus a fine paper grain: flat color
@@ -298,7 +334,7 @@ def _apply_motif(img, kind, base, seed):
     elif kind == "gold":  # metallic sparkle
         img = _shade(img, _ridges(_rough(size, 20, seed + 3), 10), light, 0.4)
         img = _shade(img, _speckle(size, 0.975), (255, 248, 214), 0.7)
-    elif kind == "artifact":  # brushed metal
+    elif kind in ("artifact", "vehicle"):  # brushed metal
         img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, v - 128) * 2), light, 0.35)
         img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, 128 - v) * 2), dark, 0.25)
     elif kind == "land":  # earth and stone
@@ -306,6 +342,96 @@ def _apply_motif(img, kind, base, seed):
         img = _shade(img, _speckle(size, 0.96), dark, 0.45)
         img = _shade(img, _speckle(size, 0.98), light, 0.3)
     return img
+
+
+def _vertical_fade(size, top, bottom):
+    """An L mask going from top (0-255) at the top edge to bottom at the
+    bottom edge."""
+    ramp = Image.linear_gradient("L").resize((1, 256)).point(lambda v: int(top + (bottom - top) * v / 255))
+    return ramp.resize(size, Image.BILINEAR)
+
+
+def _apply_variant(img, variant, base, seed):
+    size = img.size
+    if variant == "nyx":
+        # Theros' Nyx: a night sky of stars and nebula over the frame,
+        # strongest at the top and fading toward the bottom.
+        sky = Image.new("RGB", size, (14, 16, 44))
+        nebula = _noise(size, 9, seed + 20)
+        sky = _shade(sky, nebula.point(lambda v: max(0, v - 110) * 2), (96, 58, 130), 0.55)
+        sky = _shade(sky, _noise(size, 16, seed + 21).point(lambda v: max(0, v - 140) * 3), (60, 120, 170), 0.4)
+        sky = _shade(sky, _speckle(size, 0.992), (255, 255, 240), 1.0)
+        sky = _shade(sky, _speckle(size, 0.9985).filter(ImageFilter.GaussianBlur(1.4)), (255, 255, 255), 1.0)
+        fade = ImageChops.multiply(_vertical_fade(size, 235, 70), nebula.point(lambda v: 150 + v * 105 // 255))
+        return Image.composite(sky, img, fade)
+    if variant == "snow":
+        # Kaldheim's snow frames: frosted, icy white over the color.
+        frost = _noise(size, 18, seed + 22)
+        img = _shade(img, frost.point(lambda v: 90 + v // 2), (226, 238, 248), 0.7)
+        img = _shade(img, _ridges(_rough(size, 26, seed + 23), 10), (255, 255, 255), 0.6)
+        img = _shade(img, _ridges(_rough(size, 60, seed + 24), 14), (180, 206, 228), 0.4)
+        return _shade(img, _speckle(size, 0.985), (255, 255, 255), 0.8)
+    if variant == "devoid":
+        # Battle for Zendikar's devoid: the frame washed out to colorless,
+        # the card's color only a tint fading in from the top.
+        pale = ImageChops.blend(img.convert("L").convert("RGB"), Image.new("RGB", size, (214, 214, 210)), 0.7)
+        pale = _shade(pale, _ridges(_rough(size, 20, seed + 25), 9), (160, 160, 156), 0.35)
+        return Image.composite(img, pale, _vertical_fade(size, 170, 20))
+    if variant == "colorshifted":
+        # Planar Chaos: smooth, airbrushed color with flowing swirls.
+        img = img.filter(ImageFilter.GaussianBlur(max(2, min(size) // 60)))
+        light = tuple(min(255, int(c * 1.3 + 40)) for c in base)
+        img = _shade(img, _ridges(_noise(size, 6, seed + 26), 3).filter(ImageFilter.GaussianBlur(2)), light, 0.45)
+        return _shade(img, _ridges(_noise(size, 11, seed + 27), 4), tuple(int(c * 0.6) for c in base), 0.25)
+    if variant == "miracle":
+        # The miracle frame: a pale glow bursting from the top.
+        glow = _vertical_fade(size, 200, 0)
+        rays = _streaks(size, horizontal=False, sigma=90).point(lambda v: max(0, v - 120) * 2)
+        img = _shade(img, glow, (250, 246, 232), 0.75)
+        return _shade(img, ImageChops.multiply(rays, glow), (255, 255, 255), 0.6)
+    return img
+
+
+def draw_crown(canvas, box, base, light):
+    """The legendary crown: an ornate band capping a bar (box: x0, y0, x1,
+    y1, the band's area). Drawn in a pale tint of the frame color with a
+    dark outline and a metallic edge, its lower edge an arch with a point
+    in the middle, like the crown over a legendary card's title."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    if w < 8 or h < 8:
+        return canvas
+    fill = tuple((a + b) // 2 for a, b in zip(base, light))
+    edge = tuple(int(c * 0.35) for c in base)
+    metal = (236, 222, 170)
+    # Lower outline: from each edge, a scalloped curve down to the point.
+    n = 24
+    half = []
+    for i in range(n + 1):
+        t = i / n
+        half.append((t, 0.62 + 0.38 * t * t - 0.12 * math.sin(math.pi * t)))
+    right = [(x1 - t * w / 2, y0 + h * v) for t, v in half]
+    left = [(x0 + t * w / 2, y0 + h * v) for t, v in reversed(half)]
+    pts = [(x0, y0), (x1, y0)] + right + left[1:]
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    shadow = [(x, y + max(2, h // 18)) for x, y in pts]
+    d.polygon(shadow, fill=(0, 0, 0, 110))
+    layer = layer.filter(ImageFilter.GaussianBlur(max(1, h // 24)))
+    d = ImageDraw.Draw(layer)
+    d.polygon(pts, fill=fill + (255,))
+    lw = max(2, w // 40)
+    d.line(pts[2:], fill=metal + (255,), width=lw + 2)
+    d.line(pts[2:], fill=edge + (255,), width=max(1, lw // 2))
+    # Filigree: a jewel at the point and two curling strokes.
+    cx, cy, r = x0 + w / 2, y0 + h * 0.5, max(3, min(w, h) // 9)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=metal + (255,), outline=edge + (255,), width=max(1, lw // 2))
+    for sgn in (-1, 1):
+        arc = (cx + sgn * w * 0.08 - w * 0.17, y0 + h * 0.2, cx + sgn * w * 0.08 + w * 0.17, y0 + h * 0.72)
+        d.arc(arc, 200 if sgn < 0 else -20, 340 if sgn < 0 else 160, fill=edge + (200,), width=max(1, lw // 2))
+    out = canvas.convert("RGBA")
+    out.alpha_composite(layer)
+    return out.convert("RGB")
 
 
 # --- drawing helpers ----------------------------------------------------
@@ -392,11 +518,12 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     b = g["border"]
     inner = (b, b, W - b, H - b - g["credit"])
     tex_size = (inner[2] - inner[0], inner[3] - inner[1])
-    tex = frame_texture(tex_size, first, style, seed).copy()
+    variant = frame_variant(info)
+    tex = frame_texture(tex_size, first, style, seed, variant).copy()
     if second != first:   # split/hybrid: left color fading into the right one across the middle
         ramp = Image.linear_gradient("L").rotate(90).resize(tex_size)
         ramp = ramp.point(lambda v: 0 if v < 100 else 255 if v > 155 else (v - 100) * 255 // 55)
-        tex = Image.composite(frame_texture(tex_size, second, style, seed), tex, ramp)
+        tex = Image.composite(frame_texture(tex_size, second, style, seed, variant), tex, ramp)
     frame_radius = round(b * (0.9 if style in ("modern", "m2003", "future") else 0.5))
     out.paste(tex, inner[:2], _rounded_mask(tex.size, frame_radius))
     accent_color = _accent(style, accent) if accent else None
@@ -753,6 +880,7 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
         canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
     first, second, accent = frame_kinds(info, style, split_colors)
+    variant = frame_variant(info)
     if style == "future":
         # The porthole leaves frame showing inside the art's box too.
         canvas, _ = background_for(info, style, size, split_colors)
@@ -760,11 +888,13 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
     # marble and heavy to cache): one strip per side, the second mirrored
     # so the two don't look copy-pasted.
     elif ax > 0:
-        canvas.paste(frame_texture((ax + 1, H), first, style, 7), (0, 0))
-        canvas.paste(frame_texture((ax + 1, H), second, style, 7).transpose(Image.FLIP_LEFT_RIGHT), (W - ax - 1, 0))
+        canvas.paste(frame_texture((ax + 1, H), first, style, 7, variant), (0, 0))
+        canvas.paste(frame_texture((ax + 1, H), second, style, 7, variant).transpose(Image.FLIP_LEFT_RIGHT),
+                     (W - ax - 1, 0))
     if ay > 0 and style != "future":
-        canvas.paste(frame_texture((W, ay + 1), first, style, 7), (0, 0))
-        canvas.paste(frame_texture((W, ay + 1), second, style, 7).transpose(Image.FLIP_TOP_BOTTOM), (0, H - ay - 1))
+        canvas.paste(frame_texture((W, ay + 1), first, style, 7, variant), (0, 0))
+        canvas.paste(frame_texture((W, ay + 1), second, style, 7, variant).transpose(Image.FLIP_TOP_BOTTOM),
+                     (0, H - ay - 1))
     if aw >= W and ah >= H:
         canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
@@ -773,6 +903,17 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
     canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim,
                         accent_color)
     border_w = screen_border(canvas, info, sides=ax > 0, ends=ay > 0)
+    if is_legendary(info) and style != "future":
+        # The crown caps each bar (the top bar, on a portrait screen).
+        if ax > 0:
+            ch = min(H // 4, round(ax * 0.55))
+            canvas = draw_crown(canvas, (border_w, border_w, ax - 1, border_w + ch), *PALETTES[style][first])
+            canvas = draw_crown(canvas, (W - ax + 1, border_w, W - border_w, border_w + ch),
+                                *PALETTES[style][second])
+        elif ay > 0:
+            ch = round(ay * 0.8)
+            cw = min(W // 2, ch * 3)
+            canvas = draw_crown(canvas, ((W - cw) // 2, 0, (W + cw) // 2, ch), *PALETTES[style][first])
     if accent_color:
         # The colored band that runs around a colored artifact's frame edge,
         # at the outer edges of the bars (inside the card's border, if any).
@@ -823,10 +964,11 @@ def background_for(info, style, size, split_colors=False):
     style = resolve_style(style, info)
     first, second, accent = frame_kinds(info, style, split_colors)
     W, H = size
+    variant = frame_variant(info)
     if first == second:
-        return frame_texture(size, first, style, 7).copy(), rim_color(style, first, second, accent)
-    left = frame_texture(size, first, style, 7)
-    right = frame_texture(size, second, style, 7)
+        return frame_texture(size, first, style, 7, variant).copy(), rim_color(style, first, second, accent)
+    left = frame_texture(size, first, style, 7, variant)
+    right = frame_texture(size, second, style, 7, variant)
     ramp = Image.linear_gradient("L").rotate(90).resize(size)   # 0 on the left, 255 on the right
     ramp = ramp.point(lambda v: 0 if v < 110 else 255 if v > 145 else (v - 110) * 255 // 35)
     return Image.composite(right, left, ramp), rim_color(style, first, second, accent)

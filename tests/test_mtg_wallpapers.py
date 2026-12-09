@@ -399,3 +399,39 @@ def test_showcase_keeps_its_era_frame():
 
     info = {"frame_effects": ["showcase", "legendary"], "frame": "2015", "border_color": "black"}
     assert not frames.frameless(info) and frames.resolve_style("card", info) == "modern"
+
+
+def test_frame_variants_from_frame_effects():
+    import frames
+
+    assert frames.frame_variant({"frame_effects": ["nyxtouched"]}) == "nyx"
+    assert frames.frame_variant({"frame_effects": ["legendary", "enchantment"]}) == "nyx"
+    assert frames.frame_variant({"frame_effects": ["snow"]}) == "snow"
+    assert frames.frame_variant({"frame_effects": ["colorshifted"]}) == "colorshifted"
+    assert frames.frame_variant({"frame_effects": ["showcase"]}) == ""
+    assert frames.is_legendary({"frame_effects": ["legendary"]}) and not frames.is_legendary({})
+
+
+def test_vehicles_and_devoid_frame_kinds():
+    import frames
+
+    assert frames.frame_kind({"type_line": "Artifact — Vehicle", "colors": []}) == "vehicle"
+    assert frames.frame_kind({"type_line": "Artifact — Vehicle", "colors": ["R"]}) == "R"
+    devoid = {"type_line": "Instant", "colors": [], "frame_effects": ["devoid"], "mana_cost": "{3}{U}"}
+    assert frames.frame_kind(devoid) == "U"
+    assert all("vehicle" in p for p in frames.PALETTES.values())
+
+
+@pytest.mark.parametrize("effects", [["legendary"], ["enchantment"], ["snow"], ["devoid"],
+                                     ["colorshifted"], ["miracle"]])
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_variant_side_borders_render(effects, size):
+    import frames
+
+    info = {"colors": ["G"], "type_line": "Creature", "frame": "2015", "frame_effects": effects,
+            "border_color": "black", "mana_cost": "{G}"}
+    plain = frames.draw_side_borders(Image.new("RGB", (626, 457), (90, 90, 90)), {**info, "frame_effects": []},
+                                     "card", size)
+    img = frames.draw_side_borders(Image.new("RGB", (626, 457), (90, 90, 90)), info, "card", size)
+    assert img.size == size and img.mode == "RGB"
+    assert img.tobytes() != plain.tobytes()   # the variant shows

@@ -250,3 +250,28 @@ def test_modern_frames_have_fine_detail(kind):
     tex = frames.frame_texture((300, 800), kind, "modern", 7).convert("L")
     edges = tex.filter(ImageFilter.FIND_EDGES)
     assert ImageStat.Stat(edges).mean[0] > 2.5                 # more than a soft blur
+
+
+def test_hybrid_cards_split_and_colored_artifacts_get_a_trim():
+    import frames
+    assert frames.frame_kinds({"colors": ["G", "R"], "mana_cost": "{R/G}{R/G}"}, "modern") == ("R", "G", None)
+    assert frames.frame_kinds({"colors": ["G", "R"], "mana_cost": "{R}{G}"}, "modern") == ("gold", "gold", None)
+    assert frames.frame_kinds({"colors": ["G", "R"], "mana_cost": "{R}{G}"}, "modern", True) == ("R", "G", None)
+    art = {"colors": ["U"], "type_line": "Artifact Creature - Thopter"}
+    assert frames.frame_kinds(art, "modern") == ("artifact", "artifact", "U")
+    assert frames.frame_kinds(art, "m2003") == ("U", "U", None)      # 2003 printed these in color
+
+
+@pytest.mark.parametrize("layout", ["sides", "card"])
+def test_future_sight_frame_renders(layout, monkeypatch):
+    import frames
+    monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content", lambda *a: None)
+    assert frames.resolve_style("card", {"frame": "future"}) == "future"
+    art = Image.new("RGB", (626, 457), (250, 250, 250))
+    info = {"name": "Tarmogoyf", "artist": "Justin Murray", "colors": ["G"], "type_line": "Creature", "frame": "future"}
+    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "card", "frame_layout": layout,
+                                                                     "mana_cost": False})
+    assert out.size == (1920, 1080)
+    corner = out.getpixel((5, 5))
+    if layout == "sides":
+        assert corner[1] > corner[0] and corner[1] > corner[2]       # green frame in the bar

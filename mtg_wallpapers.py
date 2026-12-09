@@ -1166,7 +1166,7 @@ def overlay_style(style):
     s = {**OVERLAY_DEFAULTS, **(style or {})}
     if s["background"] not in BACKGROUNDS:
         s["background"] = OVERLAY_DEFAULTS["background"]
-    if s["frame"] not in ("none", "card", "modern", "m2003", "retro", "classic"):
+    if s["frame"] not in ("none", "card", "modern", "m2003", "retro", "classic", "future"):
         s["frame"] = "none"
     if s["frame_layout"] not in ("sides", "card"):
         s["frame_layout"] = "sides"
@@ -1302,8 +1302,76 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
             area = (insets[0] + mx, insets[1] + my, size[0] - insets[2] - mx, size[1] - insets[3] - my)
             show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost")}
-            return frames.draw_framed(canvas, art, info, s["frame"], show, area)
+            return frames.draw_framed(canvas, art, info, s["frame"], show, area, s["split_colors"])
     return draw_overlay(render_to_canvas(art, size, s["background"]), info, s, insets)
+
+
+COMPANION_SCALE = 0.84   # companions' height relative to the main card's
+
+
+def multi_layout(size, aspects, gutter_frac=0.018):
+    """Boxes (x0, y0, x1, y1) for several card arts side by side on one
+    wide screen. aspects: width/height of each art, main card first.
+    The main card goes in the middle (three cards) or on the left (two),
+    full height; companions are COMPANION_SCALE of its height, centered
+    vertically. Everything shrinks evenly if it wouldn't fit across.
+    Returns boxes in the same order as aspects."""
+    W, H = size
+    n = len(aspects)
+    heights = [H] + [H * COMPANION_SCALE] * (n - 1)
+    widths = [a * h for a, h in zip(aspects, heights)]
+    gutter = W * gutter_frac
+    available = W - gutter * (n + 1)
+    shrink = min(1.0, available / sum(widths))
+    widths = [w * shrink for w in widths]
+    heights = [h * shrink for h in heights]
+    # Screen order: [companion, main, companion] or [main, companion].
+    order = [1, 0, 2] if n == 3 else list(range(n))
+    total = sum(widths) + gutter * (n - 1)
+    x = (W - total) / 2
+    boxes = [None] * n
+    for i in order:
+        y = (H - heights[i]) / 2
+        boxes[i] = (round(x), round(y), round(x + widths[i]), round(y + heights[i]))
+        x += widths[i] + gutter
+    return boxes
+
+
+def compose_multi(cards, size, style=None, insets=(0, 0, 0, 0)):
+    """Several cards on one wide screen (an ultrawide monitor). cards:
+    [(art, info), ...], main card first. Returns (image, main_box) - the
+    main card's box, which is what drives the RGB colors."""
+    s = overlay_style(style)
+    size = tuple(size)
+    main_art, main_info = cards[0]
+    boxes = multi_layout(size, [a.width / a.height for a, _ in cards])
+    framed = False
+    if s["frame"] != "none" and main_info:
+        import frames
+
+        frame_style = frames.resolve_style(s["frame"], main_info)
+        if frame_style:
+            canvas, rim = frames.background_for(main_info, s["frame"], size, s["split_colors"])
+            framed = True
+    if not framed:
+        canvas = render_to_canvas(main_art, size, s["background"], with_art=False)
+    for (art, info), box in zip(cards, boxes):
+        panel = art.convert("RGB").resize((box[2] - box[0], box[3] - box[1]), Image.LANCZOS)
+        if framed:
+            card_style = frames.resolve_style(s["frame"], info) if info else frame_style
+            canvas = frames.art_window(canvas, panel, box, card_style or frame_style, rim)
+        else:
+            canvas.paste(panel, box[:2])
+    # Text: the main card as configured; companions smaller, without mana cost.
+    for i, ((art, info), box) in enumerate(zip(cards, boxes)):
+        if not info:
+            continue
+        panel_style = s if i == 0 else {**s, "mana_cost": False, "scale": s["scale"] * 0.8}
+        bottom_inset = max(0, insets[3] - (size[1] - box[3]))
+        region = canvas.crop(box)
+        region = draw_overlay(region, info, panel_style, (0, 0, 0, bottom_inset))
+        canvas.paste(region, box[:2])
+    return canvas, boxes[0]
 
 
 def process_image_bytes(content, target):

@@ -20,15 +20,16 @@ import functools
 import math
 import os
 import random
+import re
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 import mtg_wallpapers as mw
 
-FRAME_STYLES = ("none", "card", "modern", "m2003", "retro", "classic")
+FRAME_STYLES = ("none", "card", "modern", "m2003", "retro", "classic", "future")
 
 # Scryfall's card "frame" values -> our style for "card" (each card's own era).
-ERA_STYLE = {"1993": "classic", "1997": "retro", "2003": "m2003", "2015": "modern", "future": "modern"}
+ERA_STYLE = {"1993": "classic", "1997": "retro", "2003": "m2003", "2015": "modern", "future": "future"}
 
 # Frame palettes from sampled cards, with gold (both eras) and most 2003
 # colors calibrated against the average frame color of real Scryfall scans
@@ -60,6 +61,14 @@ PALETTES = {
         "G": ((38, 98, 54), (84, 144, 92)), "gold": ((186, 166, 60), (234, 214, 120)),
         "artifact": ((130, 132, 136), (182, 184, 188)), "land": ((118, 88, 60), (166, 130, 94)),
     },
+}
+
+# Future Sight (2007): glossy, smoothly shaded frames with etched arcs.
+PALETTES["future"] = {
+    "W": ((214, 208, 186), (240, 236, 222)), "U": ((34, 112, 176), (190, 214, 236)),
+    "B": ((46, 42, 46), (196, 190, 192)), "R": ((182, 62, 42), (238, 208, 194)),
+    "G": ((36, 104, 58), (196, 218, 198)), "gold": ((176, 148, 74), (236, 222, 180)),
+    "artifact": ((140, 150, 160), (222, 228, 234)), "land": ((132, 102, 72), (228, 212, 190)),
 }
 
 BORDER_COLORS = {"black": (12, 12, 12), "white": (238, 238, 234), "silver": (170, 172, 176),
@@ -105,6 +114,27 @@ def frame_kind(info):
     return "artifact"
 
 
+HYBRID = re.compile(r"\{[WUBRG]/[WUBRG]\}")
+
+
+def frame_kinds(info, style, split_colors=False):
+    """(left, right, accent) for the side borders / frame:
+    - hybrid two-color cards: split, one color per side (as printed);
+    - two-color cards with split_colors on: the same;
+    - colored artifacts in the 2015 and Future Sight styles: the artifact
+      frame with the card's color as the trim around the art (accent);
+    - otherwise one kind on both sides, no accent."""
+    kind = frame_kind(info)
+    pair = split_kinds(info)
+    if pair and (split_colors or HYBRID.search(info.get("mana_cost") or "")):
+        return pair[0], pair[1], None
+    type_line = (info.get("type_line") or "").split("//")[0]
+    colors = [c for c in (info.get("colors") or []) if c in "WUBRG"]
+    if style in ("modern", "future") and "Artifact" in type_line and colors:
+        return "artifact", "artifact", kind
+    return kind, kind, None
+
+
 def resolve_style(style, info):
     if style == "card":
         return ERA_STYLE.get(info.get("frame") or "", "modern")
@@ -142,6 +172,8 @@ def frame_texture(size, kind, style, seed=0):
         surface = _apply_motif(surface, kind, base, seed)
         grain = Image.effect_noise(size, 40).convert("RGB")
         return ImageChops.blend(surface, ImageChops.multiply(surface, grain.point(lambda v: 200 + v // 5)), 0.5)
+    if style == "future":
+        return _future_texture(size, base, light, seed)
     coarse = _noise(size, 14, seed)
     fine = _noise(size, 60, seed + 1)
     if style == "classic":
@@ -165,6 +197,38 @@ def frame_texture(size, kind, style, seed=0):
     span = max(1, hi - lo)
     mask = mask.point(lambda v: max(0, min(255, (v - lo) * 255 // span)))
     return Image.composite(Image.new("RGB", size, light), Image.new("RGB", size, base), mask)
+
+
+def _future_texture(size, base, light, seed):
+    """Future Sight: a smooth top-to-bottom shade, a glossy diagonal sheen
+    and fine etched arcs, instead of a printed-paper texture."""
+    w, h = size
+    shade = Image.linear_gradient("L").resize(size)            # 0 at the top, 255 at the bottom
+    hi = tuple(min(255, int(c * 0.55 + l * 0.45)) for c, l in zip(base, light))
+    lo = tuple(int(c * 0.72) for c in base)
+    img = Image.composite(Image.new("RGB", size, lo), Image.new("RGB", size, hi), shade)
+    img = Image.composite(Image.new("RGB", size, base), img, Image.new("L", size, 90))
+    # Sheen: a soft diagonal band of light.
+    band = Image.new("L", (w * 2 + h, 8))
+    ImageDraw.Draw(band).rectangle((w, 0, w + max(8, w // 3), 8), fill=90)
+    band = band.resize((w * 2 + h, h * 2)).rotate(35, expand=False).filter(ImageFilter.GaussianBlur(max(4, w // 20)))
+    band = band.crop((band.width // 2 - w // 2, band.height // 2 - h // 2,
+                      band.width // 2 - w // 2 + w, band.height // 2 - h // 2 + h))
+    img = Image.composite(Image.new("RGB", size, (255, 255, 255)), img, band)
+    # Etched arcs: thin concentric rings around a point off to one side.
+    rnd = random.Random(seed)
+    etch = Image.new("L", size, 0)
+    d = ImageDraw.Draw(etch)
+    cx, cy = -w * 0.6, h * rnd.uniform(0.3, 0.7)
+    step = max(10, min(w, h) // 7)
+    r = step
+    while r < (w + h) * 2:
+        # Uneven spacing and strength, so it reads as etching, not a record.
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=rnd.randint(18, 40), width=max(1, step // 40))
+        r += step * rnd.uniform(0.6, 1.5)
+    img = Image.composite(Image.new("RGB", size, tuple(int(c * 0.5) for c in base)), img, etch)
+    grain = Image.effect_noise(size, 30).convert("RGB")
+    return ImageChops.blend(img, ImageChops.multiply(img, grain.point(lambda v: 215 + v // 7)), 0.4)
 
 
 # Fine detail per frame color, layered over the mottle for the modern eras
@@ -310,14 +374,15 @@ def frame_geometry(art_size, area_size):
     return g
 
 
-def draw_frame(art, info, style, show, area_size, border_color="black"):
+def draw_frame(art, info, style, show, area_size, border_color="black", split_colors=False):
     """The framed card-top as an RGBA image no larger than area_size.
     show: which elements to draw ({"name", "artist", "set_symbol",
     "mana_cost"} -> bool)."""
     art = art.convert("RGB")
     g = frame_geometry(art.size, area_size)
     W, H = g["size"]
-    kind = frame_kind(info)
+    first, second, accent = frame_kinds(info, style, split_colors)
+    kind = accent or first
     seed = 7  # one texture per (size, color, style), cached - classic's marble is slow to compute
     out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
@@ -327,8 +392,13 @@ def draw_frame(art, info, style, show, area_size, border_color="black"):
 
     b = g["border"]
     inner = (b, b, W - b, H - b - g["credit"])
-    tex = frame_texture((inner[2] - inner[0], inner[3] - inner[1]), kind, style, seed).copy()
-    frame_radius = round(b * (0.9 if style in ("modern", "m2003") else 0.5))
+    tex_size = (inner[2] - inner[0], inner[3] - inner[1])
+    tex = frame_texture(tex_size, first, style, seed).copy()
+    if second != first:   # split/hybrid: left color fading into the right one across the middle
+        ramp = Image.linear_gradient("L").rotate(90).resize(tex_size)
+        ramp = ramp.point(lambda v: 0 if v < 100 else 255 if v > 155 else (v - 100) * 255 // 55)
+        tex = Image.composite(frame_texture(tex_size, second, style, seed), tex, ramp)
+    frame_radius = round(b * (0.9 if style in ("modern", "m2003", "future") else 0.5))
     out.paste(tex, inner[:2], _rounded_mask(tex.size, frame_radius))
     if style == "classic":
         _bevel(out, (inner[0], inner[1], inner[2] - 1, inner[3] - 1), max(1, b // 6))
@@ -341,9 +411,10 @@ def draw_frame(art, info, style, show, area_size, border_color="black"):
     type_y = art_y + ah + gap
     bar_x0, bar_x1 = ax - round(side * 0.45), ax + aw + round(side * 0.45)
 
-    # Art window.
+    # Art window (rounded on Future Sight).
     window = art.resize((aw, ah), Image.LANCZOS)
-    out.paste(window, (ax, art_y))
+    art_radius = round(ah * 0.06) if style == "future" else 0
+    out.paste(window, (ax, art_y), _rounded_mask(window.size, art_radius) if art_radius else None)
     d = ImageDraw.Draw(out, "RGBA")
     if style == "classic":
         _bevel(out, (ax - 4, art_y - 4, ax + aw + 3, art_y + ah + 3), 4, light=(255, 255, 255, 110),
@@ -353,13 +424,18 @@ def draw_frame(art, info, style, show, area_size, border_color="black"):
         _bevel(out, (ax - 5, art_y - 5, ax + aw + 4, art_y + ah + 4), 3, light=(0, 0, 0, 90),
                dark=(255, 255, 255, 70))
     else:
-        d.rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), outline=(18, 18, 18, 255), width=2)
+        if accent:   # colored artifact: the card's color as trim around the art
+            trim = PALETTES[style][accent][0] + (255,)
+            d.rounded_rectangle((ax - 6, art_y - 6, ax + aw + 5, art_y + ah + 5), art_radius + 6 if art_radius else 0,
+                                outline=trim, width=4)
+        d.rounded_rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), art_radius, outline=(18, 18, 18, 255),
+                            width=2)
 
     # Text bars (modern eras) or text straight on the frame (retro eras).
-    barred = style in ("modern", "m2003")
+    barred = style in ("modern", "m2003", "future")
     if barred:
         bar_color = PALETTES[style][kind][1]
-        r = bar // 2 if style == "modern" else max(3, bar // 6)
+        r = bar // 2 if style in ("modern", "future") else max(3, bar // 6)
         for y in (title_y, type_y):
             box = (bar_x0, y, bar_x1, y + bar)
             shade = tuple(max(0, c - 40) for c in bar_color)
@@ -410,14 +486,14 @@ def draw_frame(art, info, style, show, area_size, border_color="black"):
     return out
 
 
-def draw_framed(canvas, art, info, style, show, area):
+def draw_framed(canvas, art, info, style, show, area, split_colors=False):
     """Pastes the framed card-top, centered in area = (x0, y0, x1, y1),
     onto canvas (RGB), in place. Returns canvas."""
     style = resolve_style(style, info)
     if style is None:
         return canvas
     framed = draw_frame(art, info, style, show, (area[2] - area[0], area[3] - area[1]),
-                        info.get("border_color") or "black")
+                        info.get("border_color") or "black", split_colors)
     x = area[0] + (area[2] - area[0] - framed.width) // 2
     y = area[1] + (area[3] - area[1] - framed.height) // 2
     shadow = Image.new("RGBA", (framed.width + 60, framed.height + 60), (0, 0, 0, 0))
@@ -442,63 +518,94 @@ def split_kinds(info):
     return pair[0], pair[1]
 
 
+def art_window(canvas, art, box, style, rim_base):
+    """Pastes art (already sized to box) into canvas at box = (x0, y0, x1,
+    y1) and draws the edge where the art meets the frame, as each era drew
+    it. rim_base: the frame color the trim around the art is darkened
+    from. Returns the new canvas."""
+    W, H = canvas.size
+    ax, ay, ax1, ay1 = box
+    edge = max(2, min(W, H) // 360)
+    radius = round((ay1 - ay) * 0.05) if style == "future" else 0
+    outer = (ax - 1, ay - 1, ax1, ay1)
+    if style == "classic":
+        _bevel(canvas, (outer[0] - edge * 3, outer[1] - edge * 3, outer[2] + edge * 3, outer[3] + edge * 3),
+               edge * 3, light=(255, 255, 255, 110), dark=(0, 0, 0, 150))
+    elif style == "retro":
+        _bevel(canvas, (outer[0] - edge * 3, outer[1] - edge * 3, outer[2] + edge * 3, outer[3] + edge * 3),
+               edge * 2, light=(0, 0, 0, 100), dark=(255, 255, 255, 70))
+    elif style in ("modern", "m2003", "future"):
+        # The darker rim those frames have around the art window.
+        rim = edge * 7
+        trim = tuple(int(c * 0.62) for c in rim_base) + (150,)
+        d = ImageDraw.Draw(canvas, "RGBA")
+        r_box = (outer[0] - rim, outer[1] - rim, outer[2] + rim, outer[3] + rim)
+        d.rounded_rectangle(r_box, radius + rim if radius else 0, outline=trim, width=rim - edge)
+        d.rounded_rectangle(r_box, radius + rim if radius else 0, outline=(255, 255, 255, 70),
+                            width=max(1, edge // 2))
+    # A soft shadow cast by the frame onto its own surface.
+    shade = Image.new("L", canvas.size, 0)
+    ImageDraw.Draw(shade).rounded_rectangle(
+        (outer[0] - edge * 2, outer[1] - edge * 2, outer[2] + edge * 2, outer[3] + edge * 2), radius, fill=110)
+    shade = shade.filter(ImageFilter.GaussianBlur(edge * 4))
+    framed = Image.composite(Image.new("RGB", canvas.size, (0, 0, 0)), canvas, shade)
+    mask = _rounded_mask(art.size, radius) if radius else None
+    framed.paste(art, (ax, ay), mask)
+    line = (18, 18, 18, 255) if style in ("modern", "m2003", "future") else (24, 20, 18, 235)
+    ImageDraw.Draw(framed, "RGBA").rounded_rectangle(outer, radius, outline=line, width=edge)
+    return framed
+
+
+def rim_color(style, left, right, accent):
+    if accent:
+        return PALETTES[style][accent][0]
+    return tuple((a + b) // 2 for a, b in zip(PALETTES[style][left][0], PALETTES[style][right][0]))
+
+
 def draw_side_borders(art, info, style, size, split_colors=False):
     """The art as large as the screen allows, with the empty bars beside it
     (or above and below it, on a portrait screen) filled with the card's
     frame in the given era's style - the colored border of the card, run
     out to the edges of the monitor. split_colors: a two-color card gets
-    one color per bar instead of gold. Returns an RGB image of size."""
+    one color per bar instead of gold (hybrid cards always do, as printed).
+    Returns an RGB image of size."""
     style = resolve_style(style, info)
     art = art.convert("RGB")
     W, H = size
     scale = min(W / art.width, H / art.height)
     aw, ah = max(1, round(art.width * scale)), max(1, round(art.height * scale))
     ax, ay = (W - aw) // 2, (H - ah) // 2
-    kind = frame_kind(info)
-    first, second = (split_colors and split_kinds(info)) or (kind, kind)
     canvas = Image.new("RGB", size)
-    if style:
-        # Texture only the bars (a full-screen texture would be slow for
-        # the marble and heavy to cache): one strip per side, the second
-        # mirrored so the two don't look copy-pasted.
-        if ax > 0:
-            canvas.paste(frame_texture((ax + 1, H), first, style, 7), (0, 0))
-            canvas.paste(frame_texture((ax + 1, H), second, style, 7).transpose(Image.FLIP_LEFT_RIGHT),
-                         (W - ax - 1, 0))
-        if ay > 0:
-            canvas.paste(frame_texture((W, ay + 1), first, style, 7), (0, 0))
-            canvas.paste(frame_texture((W, ay + 1), second, style, 7).transpose(Image.FLIP_TOP_BOTTOM),
-                         (0, H - ay - 1))
-    canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
-    if style is None or (aw >= W and ah >= H):
+    if style is None:
+        canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
+    first, second, accent = frame_kinds(info, style, split_colors)
+    # Texture only the bars (a full-screen texture would be slow for the
+    # marble and heavy to cache): one strip per side, the second mirrored
+    # so the two don't look copy-pasted.
+    if ax > 0:
+        canvas.paste(frame_texture((ax + 1, H), first, style, 7), (0, 0))
+        canvas.paste(frame_texture((ax + 1, H), second, style, 7).transpose(Image.FLIP_LEFT_RIGHT), (W - ax - 1, 0))
+    if ay > 0:
+        canvas.paste(frame_texture((W, ay + 1), first, style, 7), (0, 0))
+        canvas.paste(frame_texture((W, ay + 1), second, style, 7).transpose(Image.FLIP_TOP_BOTTOM), (0, H - ay - 1))
+    if aw >= W and ah >= H:
+        canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
+        return canvas
+    return art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style,
+                      rim_color(style, first, second, accent))
 
-    # The art window's edge, where it meets the frame, as each era drew it.
-    edge = max(2, min(W, H) // 360)
-    box = (ax - 1, ay - 1, ax + aw, ay + ah)
-    if style == "classic":
-        _bevel(canvas, (box[0] - edge * 3, box[1] - edge * 3, box[2] + edge * 3, box[3] + edge * 3), edge * 3,
-               light=(255, 255, 255, 110), dark=(0, 0, 0, 150))
-    elif style == "retro":
-        _bevel(canvas, (box[0] - edge * 3, box[1] - edge * 3, box[2] + edge * 3, box[3] + edge * 3), edge * 2,
-               light=(0, 0, 0, 100), dark=(255, 255, 255, 70))
-    if style in ("modern", "m2003"):
-        # The darker rim those frames have around the art window.
-        rim = edge * 7
-        base = tuple((a + b) // 2 for a, b in zip(PALETTES[style][first][0], PALETTES[style][second][0]))
-        trim = tuple(int(c * 0.62) for c in base) + (150,)
-        ImageDraw.Draw(canvas, "RGBA").rectangle((box[0] - rim, box[1] - rim, box[2] + rim, box[3] + rim),
-                                                 outline=trim, width=rim - edge)
-        ImageDraw.Draw(canvas, "RGBA").rectangle((box[0] - rim, box[1] - rim, box[2] + rim, box[3] + rim),
-                                                 outline=(255, 255, 255, 70), width=max(1, edge // 2))
-    # A soft shadow cast by the frame onto its own surface, then the line.
-    shade = Image.new("L", size, 0)
-    ImageDraw.Draw(shade).rectangle((box[0] - edge * 2, box[1] - edge * 2, box[2] + edge * 2, box[3] + edge * 2),
-                                    fill=110)
-    shade = shade.filter(ImageFilter.GaussianBlur(edge * 4))
-    dark = Image.new("RGB", size, (0, 0, 0))
-    framed = Image.composite(dark, canvas, shade)
-    framed.paste(canvas.crop((ax, ay, ax + aw, ay + ah)), (ax, ay))
-    line = (18, 18, 18, 255) if style in ("modern", "m2003") else (24, 20, 18, 235)
-    ImageDraw.Draw(framed, "RGBA").rectangle(box, outline=line, width=edge)
-    return framed
+
+def background_for(info, style, size, split_colors=False):
+    """A whole-screen frame surface (the multi-card layout's background):
+    the main card's frame, split down the middle for split/hybrid cards."""
+    style = resolve_style(style, info)
+    first, second, accent = frame_kinds(info, style, split_colors)
+    W, H = size
+    if first == second:
+        return frame_texture(size, first, style, 7).copy(), rim_color(style, first, second, accent)
+    left = frame_texture(size, first, style, 7)
+    right = frame_texture(size, second, style, 7)
+    ramp = Image.linear_gradient("L").rotate(90).resize(size)   # 0 on the left, 255 on the right
+    ramp = ramp.point(lambda v: 0 if v < 110 else 255 if v > 145 else (v - 110) * 255 // 35)
+    return Image.composite(right, left, ramp), rim_color(style, first, second, accent)

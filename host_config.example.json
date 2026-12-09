@@ -38,5 +38,6 @@
   "overlay_avoid_taskbar": true,
   "overlay_frame": "none",
   "overlay_frame_layout": "sides",
-  "overlay_split_colors": false
+  "overlay_split_colors": false,
+  "overlay_cards": "auto"
 }

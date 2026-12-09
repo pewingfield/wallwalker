@@ -1293,3 +1293,99 @@ def test_host_settle_needs_the_same_layer_twice():
     assert not settle.ready(0x20)      # Explorer replaced it: start over
     assert settle.ready(0x20)          # same layer twice in a row
     assert not settle.ready(None) and not settle.ready(0x20)   # gone again resets
+
+
+# --- ultrawide: several cards per screen ------------------------------------
+
+class _WideWin(_Win):
+    def __init__(self, index, left, slots):
+        super().__init__(index, left)
+        self.slots, self.companions = slots, []
+
+    def show(self, path, companions=()):
+        self.shown.append(path.name)
+        self.companions.append([Path(c).name for c in companions])
+
+
+def test_cards_for_monitor_shape():
+    cfg = host_app.DEFAULTS
+    assert host_app.cards_for(_mon(0, 1920, 1080), cfg) == 1
+    assert host_app.cards_for(_mon(0, 3440, 1440), cfg) == 2       # 21:9
+    assert host_app.cards_for(_mon(0, 5120, 1440), cfg) == 3       # 32:9
+    assert host_app.cards_for(_mon(0, 1080, 1920), cfg) == 1       # portrait
+    assert host_app.cards_for(_mon(0, 1920, 1080), {**cfg, "overlay_cards": "3"}) == 3
+    assert host_app.cards_for(_mon(0, 5120, 1440), {**cfg, "overlay_cards": "1"}) == 1
+
+
+def test_ultrawide_gets_distinct_companions(tmp_path):
+    names = [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(12)]
+    d = _library_dir(tmp_path, names)
+    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d)}
+    wide, normal = _WideWin(0, 0, 3), _Win(1, 5120)
+    sched = _Sched()
+    rot = host_app.Rotator([wide, normal], get_cfg=lambda: cfg, is_paused=lambda: False,
+                           after=sched.after, cancel=sched.cancel)
+    for _ in range(5):
+        rot.skip()
+        on_screen = [wide.shown[-1], *wide.companions[-1], normal.shown[-1]]
+        assert len(wide.companions[-1]) == 2
+        assert len(set(on_screen)) == 4                 # nothing shown twice across all screens
+
+
+def test_ultrawide_double_faced_card_shows_both_faces_on_one_screen(tmp_path):
+    d = _library_dir(tmp_path, [FRONT, BACK])
+    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d), "shuffle": False}
+    wide = _WideWin(0, 0, 2)
+    sched = _Sched()
+    rot = host_app.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
+                           after=sched.after, cancel=sched.cancel)
+    for _ in range(3):
+        rot.skip()
+        assert wide.shown[-1] == FRONT and wide.companions[-1] == [BACK]   # front main, back beside it
+
+
+def test_redraw_adds_and_drops_companions_keeping_the_main_card(tmp_path):
+    names = [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(8)]
+    d = _library_dir(tmp_path, names)
+    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d)}
+    wide = _WideWin(0, 0, 2)
+    sched = _Sched()
+    rot = host_app.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
+                           after=sched.after, cancel=sched.cancel)
+    rot.skip()
+    main, first = wide.shown[-1], wide.companions[-1]
+    wide.slots = 3
+    rot.redraw([wide])
+    assert wide.shown[-1] == main and wide.companions[-1][0] == first[0] and len(wide.companions[-1]) == 2
+    wide.slots = 1
+    rot.redraw([wide])
+    assert wide.shown[-1] == main and wide.companions[-1] == []
+
+
+def test_multi_layout_main_in_the_middle():
+    import mtg_wallpapers
+
+    boxes = mtg_wallpapers.multi_layout((5120, 1440), [1.37, 1.37, 1.37])
+    main, left, right = boxes
+    assert left[2] < main[0] and main[2] < right[0]                 # companion, main, companion
+    assert main[3] - main[1] > left[3] - left[1]                    # main is bigger
+    assert all(0 <= b[0] and b[2] <= 5120 for b in boxes)
+    two = mtg_wallpapers.multi_layout((3440, 1440), [1.37, 1.37])
+    assert two[0][2] < two[1][0]                                    # main on the left
+
+
+def test_render_screen_ultrawide(tmp_path):
+    import mtg_wallpapers
+
+    paths = []
+    for i, color in enumerate([(200, 30, 30), (30, 200, 30), (30, 30, 200)]):
+        p = tmp_path / f"c{i}.jpg"
+        Image.new("RGB", (626, 457), color).save(p, comment=mtg_wallpapers.encode_card_info(
+            {"schema": mtg_wallpapers.RENDER_SCHEMA, "name": ""}))
+        paths.append(p)
+    mon = _mon(0, 5120, 1440)
+    img, box = host_app.render_screen(paths[0], mon, {**host_app.DEFAULTS, "overlay_background": "black"}, paths[1:])
+    assert img.size == (5120, 1440)
+    cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+    assert img.getpixel((cx, cy))[0] > 150                          # main (red) in the middle
+    assert img.getpixel((200, 720))[1] > 150 or img.getpixel((400, 720))[1] > 150   # green companion on the left

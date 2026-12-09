@@ -5,6 +5,8 @@ different card on every monitor, cross-fading on a timer - with your RGB
 lighting (Razer, Corsair, Lian Li, RAM, motherboard...) following the
 colors of the card on screen.
 
+- **Ultrawide-aware**: 21:9 and 32:9 monitors show two or three cards side
+  by side, the main one in the middle (and driving the RGB).
 - **Every card art Scryfall has**, full-screen with the card name, artist,
   set symbol and mana cost - either streamed on demand (~300 MB) or as a
   full local library. What's shown, where, how big, and the background
@@ -58,7 +60,7 @@ Everything is in the tray icon's right-click menu:
 | RGB sync | Turns lighting sync on/off. Off hands your lights back to Synapse / iCUE / L-Connect |
 | Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
 | Show a card... | Search for any card and show it on all monitors or one |
-| Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge; a card-style frame (Modern, 2003, Retro, Classic, or each card's own era) filling the bars beside the art or as a card layout; and the background (blurred art, solid color or black) - with a live preview |
+| Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge; a card-style frame (Modern, 2003, Retro, Classic, Future Sight, or each card's own era) filling the bars beside the art or as a card layout; and the background (blurred art, solid color or black) - with a live preview |
 | Tools | Refresh card library (downloads new cards and re-renders old ones in the background, with progress and a Stop item - no need to run anything by hand), open the wallpaper folder, config file or log |
 | Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |
 | Skip to next card | Advances every monitor now |
@@ -186,7 +188,8 @@ the log says which line and the defaults are used.
 | `overlay_mana_corner` | `"top-right"` | Where the mana cost goes (same choices; in the same corner it sits next to the name) |
 | `overlay_scale` | `1.0` | Size of the text and symbols |
 | `overlay_margin` | `1.0` | Distance from the screen edge |
-| `overlay_frame` | `"none"` | Card-style frame: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"` |
+| `overlay_frame` | `"none"` | Card-style frame: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"`, `"future"` (Future Sight). Hybrid cards get a split frame and colored artifacts the artifact frame with a colored trim, as printed |
+| `overlay_cards` | `"auto"` | Cards per screen: `"auto"` shows 2 on 21:9 ultrawides and 3 on 32:9 (main card in the middle, a double-faced card's back beside its front), or force `"1"`, `"2"`, `"3"` |
 | `overlay_split_colors` | `false` | Side borders: a two-color card gets one color per side (in pair order, e.g. red left, green right) instead of gold |
 | `overlay_frame_layout` | `"sides"` | `"sides"`: the frame fills the bars beside the art; `"card"`: the art inside the top half of a card |
 | `overlay_background` | `"blur"` | Around the art: `"blur"`, `"color"` (its average color) or `"black"` |

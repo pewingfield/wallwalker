@@ -116,6 +116,7 @@ DEFAULTS = {
     "overlay_frame": "none",     # none | card (its own era) | modern | m2003 | retro | classic
     "overlay_frame_layout": "sides",  # sides: frame fills the bars beside the art | card: a card's top half
     "overlay_split_colors": False,  # sides layout: two-color cards get one color per bar instead of gold
+    "overlay_cards": "auto",     # cards per screen: auto (2 on 21:9, 3 on 32:9) | 1 | 2 | 3
     "overlay_avoid_taskbar": True,
 }
 
@@ -124,7 +125,18 @@ APPEARANCE_KEYS = tuple(k for k in DEFAULTS if k.startswith("overlay_"))
 
 def appearance_style(cfg):
     """host_config.json's overlay_* settings as a mtg_wallpapers style dict."""
-    return {k[len("overlay_"):]: cfg.get(k, DEFAULTS[k]) for k in APPEARANCE_KEYS if k != "overlay_avoid_taskbar"}
+    return {k[len("overlay_"):]: cfg.get(k, DEFAULTS[k]) for k in APPEARANCE_KEYS
+            if k not in ("overlay_avoid_taskbar", "overlay_cards")}
+
+
+def cards_for(monitor, cfg):
+    """How many cards a monitor shows: 1 on ordinary screens, 2 on 21:9
+    ultrawides, 3 on 32:9 super-ultrawides (overlay_cards overrides)."""
+    setting = str(cfg.get("overlay_cards", "auto"))
+    if setting in ("1", "2", "3"):
+        return int(setting)
+    aspect = monitor["width"] / max(1, monitor["height"])
+    return 3 if aspect >= 3.0 else 2 if aspect >= 2.2 else 1
 
 
 def taskbar_insets(monitor, cfg):
@@ -136,6 +148,23 @@ def taskbar_insets(monitor, cfg):
     right, bottom = monitor["left"] + monitor["width"], monitor["top"] + monitor["height"]
     return (max(0, work["left"] - monitor["left"]), max(0, work["top"] - monitor["top"]),
             max(0, right - work["right"]), max(0, bottom - work["bottom"]))
+
+
+def render_screen(path, monitor, cfg, companions=()):
+    """(image, color_box): what a monitor shows - one card, or on an
+    ultrawide the main card plus companions - and the part of it that
+    drives the RGB colors (None: all of it)."""
+    if not companions:
+        return render_for_screen(path, monitor, cfg), None
+    from PIL import Image
+    import mtg_wallpapers
+
+    cards = []
+    for p in [path, *companions]:
+        with Image.open(p) as img:
+            cards.append((img.convert("RGB"), mtg_wallpapers.card_info_from_image(img)))
+    return mtg_wallpapers.compose_multi(cards, (monitor["width"], monitor["height"]), appearance_style(cfg),
+                                        taskbar_insets(monitor, cfg))
 
 
 def render_for_screen(path, monitor, cfg):
@@ -545,6 +574,7 @@ class Rotator:
         self.queued = {}                 # window -> path assigned by a DFC pairing
         self.on_screen = {}              # window -> path it's showing (or about to)
         self.held = set()                # windows a manual "hold" is keeping still
+        self.extra = {}                  # window -> companion cards beside its main one (ultrawides)
         self._timers = {}                # key -> timer id
         self.warned_empty = False
 
@@ -611,7 +641,7 @@ class Rotator:
             # faces: given explicitly for cards fetched on demand, which
             # aren't in the library's face index.
             faces = faces or self.library.faces_of(path)
-            if faces and len(self.order) > 1:
+            if faces and len(self.order) > 1 and self._slots(self.order[0]) == 1:
                 assignment = dict(zip(self.order, faces))
             else:
                 assignment = {w: (faces[0] if faces else path) for w in self.order}
@@ -624,7 +654,7 @@ class Rotator:
             for w, f in assignment.items():
                 self.queued.pop(w, None)
                 self.on_screen[w] = f
-                w.show(f)
+                self._put(w, f, faces=faces if target == "all" else None)
             self._reschedule_full_interval()
         if hold:
             self.held.update(assignment)
@@ -641,6 +671,7 @@ class Rotator:
         for w in gone:
             self.queued.pop(w, None)
             self.on_screen.pop(w, None)
+            self.extra.pop(w, None)
             self.held.discard(w)
             timer = self._timers.pop(w, None)
             if timer is not None:
@@ -660,7 +691,54 @@ class Rotator:
         """Puts a specific card back on a window (one rebuilt after Explorer
         restarted), without touching any timers."""
         self.on_screen[window] = Path(path)
-        window.show(Path(path))
+        self._put(window, Path(path))
+
+    def redraw(self, windows):
+        """Show the same cards again (Appearance changed), adding or dropping
+        companions if the number of cards per screen changed."""
+        for w in self.order:
+            if w in windows and w in self.on_screen:
+                self._put(w, self.on_screen[w], reuse=True)
+
+    # --- ultrawide companions -------------------------------------------
+
+    @staticmethod
+    def _slots(window):
+        return max(1, int(getattr(window, "slots", 1) or 1))
+
+    def _companions(self, window, path, faces=None, keep=()):
+        """Cards to show beside path on a window with room for more than one:
+        keep (companions it already has) first, then a double-faced card's
+        other faces, then other cards that aren't on any screen."""
+        n = self._slots(window) - 1
+        if n <= 0:
+            return []
+        chosen = [k for k in keep if k != path][:n]
+        for f in (faces or self.library.faces_of(path) or []):
+            if f != path and f not in chosen and len(chosen) < n:
+                chosen.append(f)
+        taken = {path, *chosen, *self.on_screen.values()}
+        for w, extra in self.extra.items():
+            if w is not window:
+                taken.update(extra)
+        pool = [p for p in (self.library.singles or self.library.files) if p not in taken]
+        cfg = self.get_cfg()
+        while len(chosen) < n and pool:
+            pick = pick_next(pool, self.recent, cfg.get("shuffle", True), self.cursor)
+            if pick is None:
+                break
+            chosen.append(pick)
+            pool.remove(pick)
+        return chosen
+
+    def _put(self, window, path, reuse=False, faces=None):
+        keep = [c for c in self.extra.get(window, []) if Path(c).exists()] if reuse else []
+        companions = self._companions(window, path, faces, keep)
+        self.extra[window] = companions
+        if companions:
+            window.show(path, companions)
+        else:
+            window.show(path)
 
     def _sync_cycle(self):
         if not self.is_paused():
@@ -688,7 +766,7 @@ class Rotator:
             path = self.choose(w)
             if path:
                 self.on_screen[w] = path
-                w.show(path)
+                self._put(w, path)
 
     def choose(self, window):
         if window in self.queued:
@@ -700,16 +778,21 @@ class Rotator:
         # Never what another monitor is showing - the shared recent-history
         # alone can't guarantee that once the whole library is "recent".
         others = {p for w, p in self.on_screen.items() if w is not window}
+        others.update(p for w, extra in self.extra.items() if w is not window for p in extra)
         if others:
             pool = [p for p in pool if p not in others] or pool
         path = pick_next(pool, self.recent, cfg.get("shuffle", True), self.cursor)
-        if path is None or not (pairing and is_lead):
+        ultrawide = self._slots(window) > 1 and cfg.get("dfc_pairs", True)
+        if path is None or not ((pairing and is_lead) or ultrawide):
             return path
         faces = self.library.faces_of(path)
         if not faces:
             return path
         # Lead shows the front whichever face was drawn; the rest go right
-        # (but never onto a monitor a manual hold is keeping still).
+        # (but never onto a monitor a manual hold is keeping still) - or,
+        # if the lead is an ultrawide, beside the front on the same screen.
+        if self._slots(window) > 1:
+            return faces[0]
         neighbours = [w for w in self.order[1:] if w not in self.held]
         for w, face in zip(neighbours, faces[1:]):
             self.queued[w] = face
@@ -2067,6 +2150,8 @@ class MonitorWindow:
         self.shown_img = None     # whatever frame is actually on screen right now
         self.photo = None
         self.current_path = None
+        self.current_companions = []
+        self.color_box = None
         self._fade_gen = 0
         self.pinned_parent = None  # desktop window it's a child of, set by pin_all
 
@@ -2120,8 +2205,10 @@ class MonitorWindow:
         self.win.update_idletasks()
         return int(self.win.wm_frame(), 16)
 
-    def _load(self, path):
-        return render_for_screen(path, self.monitor, self.cfg)
+    @property
+    def slots(self):
+        """Cards this monitor shows at once (more than one on ultrawides)."""
+        return cards_for(self.monitor, self.cfg)
 
     def _show(self, img):
         """Pastes into one reused PhotoImage rather than allocating a new
@@ -2179,25 +2266,31 @@ class MonitorWindow:
 
         step()
 
-    def show(self, path):
+    def show(self, path, companions=()):
+        """Shows a card - plus companion cards beside it on an ultrawide."""
         try:
-            img = self._load(path)
+            img, self.color_box = render_screen(path, self.monitor, self.cfg, companions)
         except Exception:
             log.exception("Could not load %s", path)
             return
         self.current_path = path
+        self.current_companions = list(companions)
         self._crossfade_to(img)
-        log.info("Monitor %d: %s", self.index, path.name)
+        log.info("Monitor %d: %s%s", self.index, path.name,
+                 "".join(f" + {Path(c).name}" for c in companions))
         self.push_current_color()
 
     def refresh(self):
-        """Redraw the current card (Appearance settings or the taskbar changed)."""
+        """Redraw the current cards (the taskbar moved). Appearance changes
+        go through Rotator.redraw, since they can change the card count."""
         if self.current_path is not None and Path(self.current_path).exists():
-            self.show(Path(self.current_path))
+            companions = [c for c in self.current_companions if Path(c).exists()]
+            self.show(Path(self.current_path), companions[:max(0, self.slots - 1)])
 
     def push_current_color(self):
         if self.is_primary and self.current_img is not None:
-            colors = dominant_colors(self.current_img)
+            source = self.current_img.crop(self.color_box) if self.color_box else self.current_img
+            colors = dominant_colors(source)
             if colors:
                 self.rgb.push(saturate(colors[0], self.cfg.get("led_saturationboost", 1.4)))
 
@@ -2338,7 +2431,8 @@ CORNER_LABELS = {"bottom-right": "Bottom right", "bottom-left": "Bottom left",
 BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Black"}
 FRAME_LAYOUT_LABELS = {"sides": "Borders beside the art", "card": "Card layout"}
 FRAME_LABELS = {"none": "None", "card": "Card's own era", "modern": "Modern (2015)",
-                "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)"}
+                "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)", "future": "Future Sight"}
+CARDS_LABELS = {"auto": "Auto (more on ultrawides)", "1": "1", "2": "2", "3": "3"}
 
 
 class AppearanceWindow:
@@ -2389,6 +2483,7 @@ class AppearanceWindow:
         combo("overlay_frame", "Card frame", FRAME_LABELS)
         combo("overlay_frame_layout", "Frame layout", FRAME_LAYOUT_LABELS)
         combo("overlay_background", "Background", BACKGROUND_LABELS)
+        combo("overlay_cards", "Cards per screen", CARDS_LABELS)
 
         def slider(key, label, lo, hi):
             nonlocal row
@@ -2485,11 +2580,13 @@ class AppearanceWindow:
         from PIL import ImageTk
 
         self._pending = None
-        path, monitor = self.preview_source()
+        path, monitor, companions = self.preview_source()
         if path is None or not Path(path).exists():
             return
         try:
-            img = render_for_screen(path, monitor, {**self.get_cfg(), **self.values()})
+            cfg = {**self.get_cfg(), **self.values()}
+            companions = [c for c in companions if Path(c).exists()][:max(0, cards_for(monitor, cfg) - 1)]
+            img, _ = render_screen(path, monitor, cfg, companions)
         except Exception:
             log.exception("Appearance preview failed")
             return
@@ -2636,8 +2733,7 @@ def main():
             w.cfg = new_cfg
         if any(new_cfg.get(k) != old.get(k) for k in APPEARANCE_KEYS):
             log.info("Appearance changed - redrawing")
-            for w in windows:
-                w.refresh()
+            rotator.redraw(windows)
         configure_rgb(rgb, new_cfg)
         enabled = new_cfg.get("rgb_override_enabled", False)
         rgb_worker.set_enabled(enabled)
@@ -2736,7 +2832,8 @@ def main():
                 primary = next((w for w in windows if w.is_primary), windows[0])
                 appearance["window"] = AppearanceWindow(
                     root, lambda: state["cfg"], apply_appearance,
-                    preview=lambda: (primary.current_path, primary.monitor) if primary.alive() else (None, None))
+                    preview=lambda: ((primary.current_path, primary.monitor, primary.current_companions)
+                                     if primary.alive() else (None, None, [])))
         elif name == "skip":
             rotator.skip()
         elif name == "open_config":

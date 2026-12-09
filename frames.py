@@ -434,6 +434,110 @@ def draw_crown(canvas, box, base, light):
     return out.convert("RGB")
 
 
+def card_layout_kind(info):
+    """Card types with a frame of their own: planeswalker, saga, class,
+    adventure (or "")."""
+    info = info or {}
+    type_line = info.get("type_line") or ""
+    front = type_line.split("//")[0]
+    if info.get("layout") == "adventure" or "Adventure" in type_line:
+        return "adventure"
+    if "Planeswalker" in front:
+        return "planeswalker"
+    if "Saga" in front:
+        return "saga"
+    if re.search(r"\bClass\b", front.split("—")[-1]):
+        return "class"
+    return ""
+
+
+def _badge(d, center, r, fill, edge, sides=6):
+    cx, cy = center
+    pts = [(cx + r * math.cos(math.pi / 2 + i * 2 * math.pi / sides), cy + r * math.sin(math.pi / 2 + i * 2 * math.pi / sides))
+           for i in range(sides)]
+    d.polygon(pts, fill=fill, outline=edge, width=max(1, r // 7))
+
+
+def draw_layout_marks(canvas, info, style, left_kind, right_kind, ax, border_w):
+    """What sets a planeswalker, saga, class or adventure frame apart,
+    carried onto the side bars (landscape screens, ax = bar width):
+    - planeswalker: a dark metal rail down the outer edge of each bar,
+      with a loyalty shield at the foot of the right one;
+    - saga: chapter badges (I, II, III) down the left bar, as printed
+      down the left of the card;
+    - class: level banners across the right bar;
+    - adventure: the storybook page in the lower left bar."""
+    kind = card_layout_kind(info)
+    if not kind or ax < 24:
+        return canvas
+    W, H = canvas.size
+    o = border_w
+    lbase, llight = PALETTES[style][left_kind]
+    rbase, rlight = PALETTES[style][right_kind]
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    ink = (24, 22, 20, 255)
+    if kind == "planeswalker":
+        rail = max(8, ax // 5)
+        for x0 in (o, W - o - rail):
+            grad = Image.linear_gradient("L").rotate(90).resize((rail, H)).point(lambda v: 200 - abs(v - 128))
+            metal = Image.merge("RGB", (grad, grad, grad.point(lambda v: v + 8)))
+            canvas.paste(metal, (x0, 0))
+            d.line((x0 + rail, 0, x0 + rail, H), fill=(170, 172, 176, 255) if x0 == o else (10, 10, 10, 255),
+                   width=max(1, rail // 6))
+            d.line((x0, 0, x0, H), fill=(10, 10, 10, 255) if x0 == o else (170, 172, 176, 255),
+                   width=max(1, rail // 6))
+        # Loyalty shield, low on the right bar.
+        cx, sw = W - ax / 2, min(ax * 0.5, H / 10)
+        top = H - sw * 1.6 - o
+        shield = [(cx - sw / 2, top), (cx + sw / 2, top), (cx + sw / 2, top + sw * 0.7), (cx, top + sw * 1.05),
+                  (cx - sw / 2, top + sw * 0.7)]
+        d.polygon([(x + 3, y + 4) for x, y in shield], fill=(0, 0, 0, 120))
+        d.polygon(shield, fill=(36, 36, 38, 255), outline=(196, 198, 202, 255), width=max(2, int(sw) // 16))
+    elif kind == "saga":
+        n = 3
+        r = int(min(ax * 0.22, H / (n * 4)))
+        cx = ax / 2
+        for i, label in enumerate(("I", "II", "III")[:n]):
+            cy = H * (0.28 + i * 0.22)
+            # A ribbon behind each badge, across the bar.
+            d.rectangle((o, cy - r * 0.45, ax, cy + r * 0.45), fill=llight + (230,), outline=ink, width=max(1, r // 10))
+            _badge(d, (cx + 3, cy + 4), r, (0, 0, 0, 110), None)
+            _badge(d, (cx, cy), r, (236, 230, 214, 255), ink)
+            font = serif("bold", max(8, int(r * 0.9)))
+            d.text((cx, cy), label, font=font, fill=ink, anchor="mm")
+    elif kind == "class":
+        bh = max(10, int(min(ax * 0.28, H / 12)))
+        x0, x1 = W - ax + max(4, ax // 10), W - o - max(4, ax // 10)
+        for i, label in enumerate(("Level 2", "Level 3")):
+            y = H * (0.36 + i * 0.28)
+            d.rectangle((x0 + 3, y + 4, x1 + 3, y + bh + 4), fill=(0, 0, 0, 110))
+            d.rectangle((x0, y, x1, y + bh), fill=rlight + (255,), outline=ink, width=max(1, bh // 12))
+            # The banner's notch on its lower edge, as on the card.
+            mid = (x0 + x1) / 2
+            d.polygon([(mid - bh * 0.6, y + bh), (mid + bh * 0.6, y + bh), (mid, y + bh * 1.5)],
+                      fill=rlight + (255,), outline=ink)
+            font = _fit_font("bold", int(bh * 0.62), label, (x1 - x0) * 0.8)
+            d.text((mid, y + bh / 2), label, font=font, fill=ink, anchor="mm")
+    elif kind == "adventure":
+        pad = max(4, ax // 9)
+        box = (o + pad, H * 0.55, ax - pad, H - o - pad)
+        d.rectangle((box[0] + 3, box[1] + 4, box[2] + 3, box[3] + 4), fill=(0, 0, 0, 110))
+        d.rectangle(box, fill=llight + (245,), outline=tuple(int(c * 0.5) for c in lbase) + (255,),
+                    width=max(2, pad // 3))
+        # Title strip in the frame color at the top of the page.
+        strip = (box[0], box[1], box[2], box[1] + max(8, (box[3] - box[1]) // 9))
+        d.rectangle(strip, fill=lbase + (255,), outline=ink, width=max(1, pad // 4))
+        # Ruled lines like a page of text.
+        step = int(max(6, (box[3] - strip[3]) // 9))
+        for y in range(int(strip[3] + step), int(box[3] - step // 2), step):
+            d.line((box[0] + pad, y, box[2] - pad, y), fill=tuple(int(c * 0.75) for c in llight) + (200,),
+                   width=1)
+    out = canvas.convert("RGBA")
+    out.alpha_composite(layer)
+    return out.convert("RGB")
+
+
 # --- drawing helpers ----------------------------------------------------
 
 def _rounded_mask(size, radius):
@@ -903,6 +1007,8 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
     canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim,
                         accent_color)
     border_w = screen_border(canvas, info, sides=ax > 0, ends=ay > 0)
+    if ax > 0 and style != "future":
+        canvas = draw_layout_marks(canvas, info, style, first, second, ax, border_w)
     if is_legendary(info) and style != "future":
         # The crown caps each bar (the top bar, on a portrait screen).
         if ax > 0:

@@ -435,3 +435,29 @@ def test_variant_side_borders_render(effects, size):
     img = frames.draw_side_borders(Image.new("RGB", (626, 457), (90, 90, 90)), info, "card", size)
     assert img.size == size and img.mode == "RGB"
     assert img.tobytes() != plain.tobytes()   # the variant shows
+
+
+@pytest.mark.parametrize("type_line,layout,kind", [
+    ("Legendary Planeswalker — Ajani", "normal", "planeswalker"),
+    ("Enchantment — Saga", "saga", "saga"),
+    ("Enchantment — Class", "class", "class"),
+    ("Creature — Faerie // Sorcery — Adventure", "adventure", "adventure"),
+    ("Creature — Human Knight", "normal", ""),
+])
+def test_card_layout_kinds(type_line, layout, kind):
+    import frames
+
+    assert frames.card_layout_kind({"type_line": type_line, "layout": layout}) == kind
+
+
+@pytest.mark.parametrize("type_line", ["Legendary Planeswalker — Ajani", "Enchantment — Saga",
+                                       "Enchantment — Class", "Creature — Faerie // Sorcery — Adventure"])
+@pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
+def test_layout_marks_render_on_the_side_bars(type_line, style):
+    import frames
+
+    info = {"colors": ["B"], "type_line": type_line, "frame": "2015", "frame_effects": [], "border_color": "black"}
+    art = Image.new("RGB", (626, 457), (90, 90, 90))
+    img = frames.draw_side_borders(art, info, style, (1920, 1080))
+    plain = frames.draw_side_borders(art, {**info, "type_line": "Creature"}, style, (1920, 1080))
+    assert img.size == (1920, 1080) and img.tobytes() != plain.tobytes()

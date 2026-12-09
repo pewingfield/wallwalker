@@ -134,6 +134,33 @@ def test_razer_push_uses_put_on_every_endpoint(monkeypatch):
     assert requests[-1][2]["param"]["color"] == 255 | (128 << 8) | (0 << 16)
 
 
+def test_razer_reopens_a_lost_session(monkeypatch):
+    sessions = []
+    alive = {"uri": None}
+
+    def fake_request(url, payload, method="POST"):
+        if url.endswith("/razer/chromasdk"):
+            alive["uri"] = f"http://localhost:{55555 + len(sessions)}/chromasdk"
+            sessions.append(alive["uri"])
+            return {"uri": alive["uri"]}
+        if not url.startswith(alive["uri"]):
+            raise OSError("[WinError 10061] No connection could be made")
+        return {"result": 0}
+
+    clock = [100.0]
+    monkeypatch.setattr(rgb_sync.time, "monotonic", lambda: clock[0])
+    backend = rgb_sync.RazerChromaBackend()
+    monkeypatch.setattr(backend, "_request", fake_request)
+    monkeypatch.setattr(backend, "_start_heartbeat", lambda: None)
+    monkeypatch.setattr(backend, "SESSION_SETTLE_SECONDS", 0)
+    assert backend.start()
+    alive["uri"] = "gone"                 # Synapse dropped the session
+    backend.push((1, 2, 3))
+    assert backend.session_uri is None and backend.status == "reconnecting"
+    backend.push((1, 2, 3))               # reopens straight away
+    assert len(sessions) == 2 and backend.session_uri == sessions[1] and backend.status == "connected"
+
+
 def test_razer_start_without_synapse_is_harmless(monkeypatch):
     backend = rgb_sync.RazerChromaBackend(base_url="http://127.0.0.1:9")  # nothing listens on port 9
     assert backend.start() is False

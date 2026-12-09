@@ -316,6 +316,7 @@ class RazerChromaBackend:
         self._heartbeat_stop = threading.Event()
         self._ready_at = 0.0
         self._logged_results = False
+        self._reopen_after = None   # set while a lost session waits to be reopened
         self.status = "off"
         # How to hand Razer lighting back to Synapse on release:
         #   "delete"           - close the session (the documented way)
@@ -372,9 +373,18 @@ class RazerChromaBackend:
         self._heartbeat_timer = threading.Thread(target=loop, daemon=True, name="razer_heartbeat")
         self._heartbeat_timer.start()
 
+    REOPEN_SECONDS = 10
+
     def push(self, rgb):
         if not self.session_uri:
-            return
+            # A session Synapse dropped (it restarted, or re-registered the
+            # app) gets reopened - not left dead until RGB sync is toggled.
+            if self._reopen_after is None or time.monotonic() < self._reopen_after:
+                return
+            self._reopen_after = time.monotonic() + self.REOPEN_SECONDS
+            if not self.start():
+                return
+            self._reopen_after = None
         wait = self._ready_at - time.monotonic()
         if wait > 0:
             time.sleep(wait)  # runs on wallwalker's RGB worker thread, never the UI thread
@@ -390,6 +400,14 @@ class RazerChromaBackend:
                 results[endpoint] = self._request(f"{self.session_uri}/{endpoint}", effect, method="PUT")
             except Exception as exc:
                 results[endpoint] = f"error: {exc}"
+        if all(isinstance(v, str) and v.startswith("error:") for v in results.values()):
+            # Nothing answered: the session is gone. Drop it and reopen on a
+            # later push.
+            log.warning("Razer Chroma: session lost (%s) - reopening", next(iter(results.values())))
+            self._drop_session()
+            self._reopen_after = time.monotonic()
+            self.status = "reconnecting"
+            return
         if not self._logged_results:
             # Once per session: Synapse's per-device answer. {"result": 0} is
             # success; anything else (e.g. device not connected / not
@@ -397,7 +415,14 @@ class RazerChromaBackend:
             log.info("Razer Chroma: first push results: %s", results)
             self._logged_results = True
 
+    def _drop_session(self):
+        """Forget a dead session without trying to close it."""
+        self._heartbeat_stop.set()
+        self._heartbeat_timer = None
+        self.session_uri = None
+
     def stop(self):
+        self._reopen_after = None
         self._heartbeat_stop.set()
         if self._heartbeat_timer:
             self._heartbeat_timer.join(timeout=4)

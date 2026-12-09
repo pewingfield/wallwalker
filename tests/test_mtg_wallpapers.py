@@ -331,7 +331,9 @@ def test_set_symbol_rarity_gradient(monkeypatch):
     mtg_wallpapers._SET_SYMBOL_CACHE.clear()
     rare = mtg_wallpapers.set_symbol_image("xyz", "rare", 80)
     common = mtg_wallpapers.set_symbol_image("xyz", "common", 80)
-    colors = lambda im: [p[:3] for p in im.getdata() if p[3] == 255]
+    def colors(im):
+        px = im.load()
+        return [px[x, y][:3] for y in range(im.height) for x in range(im.width) if px[x, y][3] == 255]
     assert any(r > 200 and g > 170 and b < 160 for r, g, b in colors(rare))       # gold
     assert any(max(p) < 60 for p in colors(common))                             # black body...
     assert any(min(p) > 220 for p in colors(common))                            # ...with a white edge

@@ -42,7 +42,7 @@ overflow). Re-running the installer is safe.
 
 By default it **streams** cards from Scryfall into a small cache - nothing
 to download up front. If you'd rather have every card art rendered locally
-(tens of GB, several hours, refreshed weekly), run `install.bat -Full`. See
+(a few GB, a few hours the first time, refreshed weekly), run `install.bat -Full`. See
 [Streaming or full library](#streaming-or-full-library).
 
 To uninstall: `install.bat -Uninstall` (it asks before deleting anything you
@@ -127,7 +127,7 @@ don't report their previous state.
 
 | | Streaming (default) | Full library |
 | --- | --- | --- |
-| Disk | ~300 MB cache (configurable) | Tens of GB |
+| Disk | ~300 MB cache (configurable) | A few GB |
 | Setup | Nothing to download | A few hours to download |
 | Offline | Cycles what's cached | Everything available |
 | Updates | Always current - fetched from Scryfall | Weekly refresh task, or tray -> Tools -> Refresh card library |

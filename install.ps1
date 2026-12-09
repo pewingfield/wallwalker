@@ -263,7 +263,7 @@ if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $
         Write-Host ""
         Write-Host "  That folder is empty. Two ways to go:"
         Write-Host "    [L] Lightweight - stream cards from Scryfall as needed (~300 MB cache, nothing to render)"
-        Write-Host "    [F] Full library - render every card art up front (tens of GB, several hours, weekly refresh)"
+        Write-Host "    [F] Full library - download every card art up front (about 7 GB, a few hours the first time, weekly refresh)"
         $ans = Read-Host "  Choose [L/f]"
         $choice = if ($ans -match "^[Ff]") { "F" } else { "L" }
     }

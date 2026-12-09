@@ -210,3 +210,12 @@ def test_artifacts_are_grey_and_lands_brown(style):
     lr, lg, lb = frames.PALETTES[style]["land"][0]
     assert max(ar, ag, ab) - min(ar, ag, ab) < 30          # grey: channels close together
     assert lr > lg > lb and lr - lb > 50                    # brown: warm, red > green > blue
+
+
+@pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
+def test_white_frames_have_visible_texture(style):
+    import frames
+    from PIL import ImageStat
+    frames.frame_texture.cache_clear()
+    tex = frames.frame_texture((300, 600), "W", style, 7)
+    assert max(ImageStat.Stat(tex.convert("L")).stddev) > 6     # not a flat white bar

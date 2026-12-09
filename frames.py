@@ -47,7 +47,7 @@ PALETTES = {
         "artifact": ((176, 182, 188), (230, 233, 236)), "land": ((152, 118, 82), (236, 222, 200)),
     },
     "retro": {
-        "W": ((214, 210, 190), (240, 236, 220)), "U": ((30, 128, 196), (90, 180, 230)),
+        "W": ((190, 184, 160), (242, 238, 222)), "U": ((30, 128, 196), (90, 180, 230)),
         "B": ((40, 38, 36), (80, 78, 74)), "R": ((196, 58, 46), (236, 120, 90)),
         "G": ((30, 96, 58), (70, 140, 90)), "gold": ((176, 150, 60), (226, 204, 120)),
         "artifact": ((124, 128, 132), (170, 174, 178)), "land": ((122, 92, 62), (168, 134, 98)),
@@ -128,10 +128,17 @@ def frame_texture(size, kind, style, seed=0):
     sheen (modern eras)."""
     base, light = PALETTES[style][kind]
     if style in ("modern", "m2003"):
-        tone = _noise(size, 6, seed).point(lambda v: 110 + v // 3)
-        lo = tuple(max(0, int(c * 0.86)) for c in base)
-        hi = tuple(min(255, int(c * 1.10 + 8)) for c in base)
-        return Image.composite(Image.new("RGB", size, hi), Image.new("RGB", size, lo), tone)
+        # Layered mottle (three scales) plus a fine paper grain: flat color
+        # reads as a plain bar, especially for white frames.
+        mask = ImageChops.blend(ImageChops.blend(_noise(size, 7, seed), _noise(size, 22, seed + 1), 0.45),
+                                _noise(size, 80, seed + 2), 0.25)
+        lo_v, hi_v = mask.getextrema()
+        mask = mask.point(lambda v: (v - lo_v) * 255 // max(1, hi_v - lo_v))
+        lo = tuple(max(0, int(c * 0.80)) for c in base)
+        hi = tuple(min(255, int(c * 1.06 + 10)) for c in base)
+        surface = Image.composite(Image.new("RGB", size, hi), Image.new("RGB", size, lo), mask)
+        grain = Image.effect_noise(size, 40).convert("RGB")
+        return ImageChops.blend(surface, ImageChops.multiply(surface, grain.point(lambda v: 200 + v // 5)), 0.5)
     coarse = _noise(size, 14, seed)
     fine = _noise(size, 60, seed + 1)
     if style == "classic":
@@ -390,6 +397,15 @@ def draw_side_borders(art, info, style, size):
     elif style == "retro":
         _bevel(canvas, (box[0] - edge * 3, box[1] - edge * 3, box[2] + edge * 3, box[3] + edge * 3), edge * 2,
                light=(0, 0, 0, 100), dark=(255, 255, 255, 70))
+    if style in ("modern", "m2003"):
+        # The darker rim those frames have around the art window.
+        rim = edge * 7
+        base = PALETTES[style][kind][0]
+        trim = tuple(int(c * 0.62) for c in base) + (150,)
+        ImageDraw.Draw(canvas, "RGBA").rectangle((box[0] - rim, box[1] - rim, box[2] + rim, box[3] + rim),
+                                                 outline=trim, width=rim - edge)
+        ImageDraw.Draw(canvas, "RGBA").rectangle((box[0] - rim, box[1] - rim, box[2] + rim, box[3] + rim),
+                                                 outline=(255, 255, 255, 70), width=max(1, edge // 2))
     # A soft shadow cast by the frame onto its own surface, then the line.
     shade = Image.new("L", size, 0)
     ImageDraw.Draw(shade).rectangle((box[0] - edge * 2, box[1] - edge * 2, box[2] + edge * 2, box[3] + edge * 2),

@@ -2927,7 +2927,7 @@ def main():
         if library_mode(cfg_now) == "stream" and not messagebox.askyesno(
                 "Download the full card library?",
                 "You're streaming cards right now. Refreshing downloads the full card library instead: every "
-                "card art Scryfall has, several GB, which takes a few hours the first time.\n\n"
+                "card art Scryfall has, about 7 GB, which takes a few hours the first time.\n\n"
                 "MTG Wallpapers switches to it once it's there. Go ahead?", parent=root):
             return
         env = dict(os.environ)

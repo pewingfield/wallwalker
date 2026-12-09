@@ -104,6 +104,11 @@ SKIP_NAME_KEYWORDS = {
 # rendered with). Overlay changes don't need this - the host draws
 # overlays live (draw_overlay); this is for the canvas/art itself.
 RENDER_SCHEMA = "7.0"
+# The card info stored in each file (CARD_INFO_KEYS) has its own, minor
+# version: adding a field patches existing files' JPEG comment in place
+# (patch_card_info) - lossless, no re-download. Keep its major equal to
+# RENDER_SCHEMA's.
+INFO_SCHEMA = "7.1"
 
 # Vertical gap, in px, between the name line's ink-bottom and the artist
 # row's ink-top. Measured ink-to-ink (see draw_overlay), not box-to-box, so
@@ -338,12 +343,16 @@ def _frame_info(card, face=None):
         "frame": card.get("frame") or "",
         "frame_effects": list(card.get("frame_effects") or []),
         "border_color": card.get("border_color") or "",
+        "full_art": bool(card.get("full_art")),
+        "layout": card.get("layout") or "",
     }
 
 
 # Fields from an image target that are stored inside the wallpaper file.
 CARD_INFO_KEYS = ("name", "artist", "set", "rarity", "mana_cost",
-                  "colors", "type_line", "frame", "frame_effects", "border_color")
+                  "colors", "type_line", "frame", "frame_effects", "border_color",
+                  "full_art", "layout")
+_INFO_EMPTY = {"colors": [], "frame_effects": [], "full_art": False}
 
 
 def image_targets(card):
@@ -1140,6 +1149,56 @@ def parse_schema(v):
         return (0, 0)
 
 
+def card_info_fields(target):
+    """The CARD_INFO_KEYS fields of an image target, with empty defaults."""
+    return {k: target.get(k) or (_INFO_EMPTY[k] if k in _INFO_EMPTY else "") for k in CARD_INFO_KEYS}
+
+
+def patch_card_info(path, info):
+    """Replace the card info in a wallpaper's JPEG comment without
+    re-encoding the image (the pixels are copied byte for byte). Written
+    to a temp file and swapped in, so a reader never sees half a file.
+    Returns True on success."""
+    path = Path(path)
+    try:
+        data = path.read_bytes()
+        if data[:2] != b"\xff\xd8":
+            return False
+        out, i = [data[:2]], 2
+        while i + 4 <= len(data) and data[i] == 0xFF:
+            marker = data[i + 1]
+            if marker == 0xDA:  # start of scan: the rest is image data
+                break
+            length = int.from_bytes(data[i + 2:i + 4], "big")
+            seg = data[i:i + 2 + length]
+            if not (marker == 0xFE and seg[4:].startswith(CARD_INFO_PREFIX)):
+                out.append(seg)
+            i += 2 + length
+        else:
+            return False
+        payload = encode_card_info(info)
+        if len(payload) + 2 > 0xFFFF:
+            return False
+        com = b"\xff\xfe" + (len(payload) + 2).to_bytes(2, "big") + payload
+        # After SOI and any APPn segments, where Pillow writes it too.
+        at = 1
+        while at < len(out) and 0xE0 <= out[at][1] <= 0xEF:
+            at += 1
+        out.insert(at, com)
+        out.append(data[i:])
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(b"".join(out))
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        logging.debug("Could not patch card info in %s: %s", path.name, exc)
+        try:
+            path.with_suffix(".tmp").unlink()
+        except Exception:
+            pass
+        return False
+
+
 def is_current_render(path):
     info = read_card_info(path)
     return info is not None and parse_schema(info.get("schema")) >= parse_schema(RENDER_SCHEMA)
@@ -1422,6 +1481,9 @@ def compose_multi(cards, size, style=None, insets=(0, 0, 0, 0)):
         panel = art.convert("RGB").resize((box[2] - box[0], box[3] - box[1]), Image.LANCZOS)
         if framed:
             card_style = (frames.resolve_style(s["frame"], info) if info else None) or frame_style
+            if s["frame"] == "card" and frames.frameless(info):
+                canvas.paste(panel, box[:2])  # borderless / full art: no frame, as printed
+                continue
             canvas = frames.art_window(canvas, panel, box, card_style, rim)
             if i == 0 and card_style == "future":
                 # Future Sight shows the mana cost down its lane, not in a corner.
@@ -1461,8 +1523,7 @@ def process_image_bytes(content, target):
             img = img.rotate(-target["manual_rotation"], expand=True)
         elif target.get("rotate_if_portrait") and img.height > img.width:
             img = img.rotate(-90, expand=True)
-        info = {"schema": RENDER_SCHEMA, **{k: target.get(k) or ("" if k not in ("colors", "frame_effects") else [])
-                                            for k in CARD_INFO_KEYS}}
+        info = {"schema": INFO_SCHEMA, **card_info_fields(target)}
         buf = io.BytesIO()
         img.convert("RGB").save(buf, format="JPEG", quality=94, comment=encode_card_info(info))
         return buf.getvalue()
@@ -1631,6 +1692,10 @@ def main():
         state["schema_version"] = RENDER_SCHEMA
         state["rerender_pending"] = True
         save_state(state)
+    if parse_schema(state.get("info_schema", "0.0")) < parse_schema(INFO_SCHEMA):
+        state["info_schema"] = INFO_SCHEMA
+        state["info_patch_pending"] = True
+        save_state(state)
 
     # Remove any cached files for cards the current skip rules now exclude
     # (checklist/substitute cards, Alchemy rebalances, MANUAL_SKIP_IDS,
@@ -1717,6 +1782,8 @@ def main():
 
     todo, rerenders = [], []
     rerender_pending = state.get("rerender_pending", False)
+    info_patch_pending = state.get("info_patch_pending", False)
+    patched = patch_failed = 0
     expected_files = set()
     for card in cards:
         for tgt in image_targets(card):
@@ -1724,9 +1791,25 @@ def main():
             dest = IMAGES_DIR / tgt["filename"]
             if not dest.exists() or dest.stat().st_size < 1000:
                 todo.append(tgt)
-            elif rerender_pending and not is_current_render(dest):
-                rerenders.append({**tgt, "replace": True})
+                continue
+            if not (rerender_pending or info_patch_pending):
+                continue
+            info = read_card_info(dest)
+            schema = parse_schema((info or {}).get("schema"))
+            if schema < parse_schema(RENDER_SCHEMA):
+                if rerender_pending:
+                    rerenders.append({**tgt, "replace": True})
+            elif info_patch_pending and schema < parse_schema(INFO_SCHEMA):
+                if patch_card_info(dest, {**info, **card_info_fields(tgt), "schema": INFO_SCHEMA}):
+                    patched += 1
+                else:
+                    patch_failed += 1
     todo += rerenders  # new cards first
+    if info_patch_pending:
+        logging.info("Updated the card info in %d wallpaper(s) (%d failed, retried next run)", patched, patch_failed)
+        if not patch_failed:
+            state.pop("info_patch_pending", None)
+            save_state(state)
 
     logging.info("Pending downloads: %d (%d of them re-rendering existing wallpapers)", len(todo), len(rerenders))
     if not todo:

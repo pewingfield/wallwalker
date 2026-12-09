@@ -96,7 +96,7 @@ def test_saved_art_carries_card_info_and_no_canvas(images_dir):
     assert status == "downloaded", err
     path = images_dir / _target()["filename"]
     info = mtg_wallpapers.read_card_info(path)
-    assert info["name"] == "Mox Ruby" and info["mana_cost"] == "{0}" and info["schema"] == mtg_wallpapers.RENDER_SCHEMA
+    assert info["name"] == "Mox Ruby" and info["mana_cost"] == "{0}" and info["schema"] == mtg_wallpapers.INFO_SCHEMA
     with Image.open(path) as img:
         assert img.size == (626, 457)          # just the art - the host composes the screen
     assert mtg_wallpapers.is_current_render(path)
@@ -346,3 +346,56 @@ def test_printed_border_at_the_screen_edges(border, expect):
     out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "retro", "frame_layout": "sides"})
     edge = out.getpixel((2, 540))
     assert (min(edge) > 150 and max(edge) - min(edge) < 30) == expect     # a light, neutral band
+
+
+def test_frame_info_records_full_art_and_layout():
+    info = mtg_wallpapers._frame_info({"full_art": True, "layout": "saga", "colors": []})
+    assert info["full_art"] is True and info["layout"] == "saga"
+    assert mtg_wallpapers._frame_info({})["full_art"] is False
+
+
+def test_patch_card_info_keeps_the_pixels(tmp_path):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 30, 30)).save(
+        buf, format="JPEG", quality=94,
+        comment=mtg_wallpapers.encode_card_info({"schema": "7.0", "name": "Shock"}))
+    path = tmp_path / "card.jpg"
+    path.write_bytes(buf.getvalue())
+    scan = buf.getvalue()[buf.getvalue().index(b"\xff\xda"):]
+    assert mtg_wallpapers.patch_card_info(path, {"schema": "7.1", "name": "Shock", "full_art": True})
+    data = path.read_bytes()
+    assert data.endswith(scan)  # image data untouched
+    info = mtg_wallpapers.read_card_info(path)
+    assert info == {"schema": "7.1", "name": "Shock", "full_art": True}
+    assert data.count(mtg_wallpapers.CARD_INFO_PREFIX) == 1
+    with Image.open(path) as img:
+        img.load()
+        assert img.size == (64, 48)
+    assert not (tmp_path / "card.tmp").exists()
+
+
+def test_patch_card_info_refuses_non_jpeg(tmp_path):
+    path = tmp_path / "x.jpg"
+    path.write_bytes(b"not a jpeg")
+    assert not mtg_wallpapers.patch_card_info(path, {"schema": "7.1"})
+    assert path.read_bytes() == b"not a jpeg"
+
+
+@pytest.mark.parametrize("info", [
+    {"border_color": "borderless", "frame": "2015"},
+    {"full_art": True, "frame": "2015", "border_color": "black"},
+    {"frame_effects": ["extendedart"], "frame": "2015", "border_color": "black"},
+])
+def test_borderless_and_full_art_printings_get_no_frame_as_their_own_era(info):
+    import frames
+
+    assert frames.frameless(info)
+    assert frames.resolve_style("card", info) is None
+    assert frames.resolve_style("modern", info) == "modern"  # an explicit style still frames them
+
+
+def test_showcase_keeps_its_era_frame():
+    import frames
+
+    info = {"frame_effects": ["showcase", "legendary"], "frame": "2015", "border_color": "black"}
+    assert not frames.frameless(info) and frames.resolve_style("card", info) == "modern"

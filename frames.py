@@ -135,8 +135,19 @@ def frame_kinds(info, style, split_colors=False):
     return kind, kind, None
 
 
+def frameless(info):
+    """Printings without a frame around the art: borderless, extended-art
+    and full-art cards. Under "card" (each card's own look) these get no
+    drawn frame - the regular background instead, as printed."""
+    info = info or {}
+    return (info.get("border_color") == "borderless" or bool(info.get("full_art"))
+            or "extendedart" in (info.get("frame_effects") or []))
+
+
 def resolve_style(style, info):
     if style == "card":
+        if frameless(info):
+            return None
         return ERA_STYLE.get(info.get("frame") or "", "modern")
     return style if style in PALETTES else None
 

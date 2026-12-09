@@ -71,7 +71,7 @@ def test_fetch_random_saves_art_with_card_info_and_library_filenames(tmp_path):
     paths = f.fetch_random()
     assert [p.name for p in paths] == [mtg_wallpapers.card_filename(_card())]
     info = mtg_wallpapers.read_card_info(paths[0])
-    assert info["name"] == "Lightning Bolt" and info["schema"] == mtg_wallpapers.RENDER_SCHEMA
+    assert info["name"] == "Lightning Bolt" and info["schema"] == mtg_wallpapers.INFO_SCHEMA
     url, params, headers = api.calls[0]
     assert headers["User-Agent"].startswith("mtg-wallpapers/") and "Accept" in headers   # Scryfall etiquette
 

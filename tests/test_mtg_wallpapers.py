@@ -321,3 +321,17 @@ def test_unknown_symbols_are_not_blank():
     pip = mtg_wallpapers.render_mana_pip("e", 60).convert("L")
     center = pip.crop((20, 20, 40, 40))
     assert center.getextrema()[0] < 100            # something dark drawn in the middle
+
+
+def test_set_symbol_rarity_gradient(monkeypatch):
+    from PIL import ImageFont
+    font = ImageFont.load_default(size=80) if hasattr(ImageFont, "load_default") else None
+    monkeypatch.setattr(mtg_wallpapers, "get_set_icon_content",
+                        lambda s, r, size: {"kind": "glyph", "char": "#", "font": font})
+    mtg_wallpapers._SET_SYMBOL_CACHE.clear()
+    rare = mtg_wallpapers.set_symbol_image("xyz", "rare", 80)
+    common = mtg_wallpapers.set_symbol_image("xyz", "common", 80)
+    colors = lambda im: [p[:3] for p in im.getdata() if p[3] == 255]
+    assert any(r > 200 and g > 170 and b < 160 for r, g, b in colors(rare))       # gold
+    assert any(max(p) < 60 for p in colors(common))                             # black body...
+    assert any(min(p) > 220 for p in colors(common))                            # ...with a white edge

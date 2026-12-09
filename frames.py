@@ -338,20 +338,8 @@ def _fit_font(weight, size, text, max_width):
 
 
 def _set_symbol(info, height):
-    """RGBA image of the set symbol (rarity-colored), or None."""
-    icon = mw.get_set_icon_content(info.get("set"), info.get("rarity") or "common", height)
-    if not icon:
-        return None
-    if icon["kind"] == "raster":
-        return icon["image"]
-    font = icon["font"]
-    l, t, r, b = font.getbbox(icon["char"])
-    tile = Image.new("RGBA", (r - l + 4, b - t + 4), (0, 0, 0, 0))
-    color = mw.RARITY_COLORS.get((info.get("rarity") or "common").lower(), mw.DEFAULT_RARITY_COLOR)
-    d = ImageDraw.Draw(tile)
-    d.text((2 - l + 1, 2 - t + 1), icon["char"], font=font, fill=(0, 0, 0, 200))
-    d.text((2 - l, 2 - t), icon["char"], font=font, fill=color)
-    return tile
+    """RGBA image of the set symbol as printed (rarity gradient, outline)."""
+    return mw.set_symbol_image(info.get("set"), info.get("rarity") or "common", height)
 
 
 # --- the frame ------------------------------------------------------------

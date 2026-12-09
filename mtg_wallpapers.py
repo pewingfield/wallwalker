@@ -172,6 +172,18 @@ RARITY_COLORS = {
 }
 DEFAULT_RARITY_COLOR = RARITY_COLORS["common"]
 
+# How set symbols are printed: (light, dark) of the fill's diagonal
+# gradient, and the outline color. Common is black with a white edge.
+RARITY_GRADIENTS = {
+    "common": ((54, 54, 54), (8, 8, 8), (236, 236, 236)),
+    "uncommon": ((238, 242, 246), (104, 116, 128), (10, 10, 10)),
+    "rare": ((250, 226, 146), (146, 104, 30), (10, 10, 10)),
+    "mythic": ((254, 176, 72), (186, 44, 18), (10, 10, 10)),
+    "special": ((218, 176, 244), (104, 54, 146), (10, 10, 10)),
+}
+RARITY_GRADIENTS["bonus"] = RARITY_GRADIENTS["timeshifted"] = RARITY_GRADIENTS["special"]
+_SET_SYMBOL_CACHE = {}
+
 # The card's mana cost is drawn as real MTG pips (colored circle + symbol,
 # the same as the actual card frame); shown or not, and where, is an
 # Appearance setting in the host.
@@ -993,6 +1005,41 @@ def get_scryfall_raster_icon(set_code, rarity, size):
     return solid
 
 
+def set_symbol_image(set_code, rarity, size):
+    """The set symbol as printed: filled with its rarity's diagonal
+    gradient (silver, gold, mythic orange...) inside an outline. RGBA,
+    about size tall, or None when there's no symbol for the set."""
+    rarity = (rarity or "common").lower()
+    key = (set_code, rarity, size)
+    if key in _SET_SYMBOL_CACHE:
+        return _SET_SYMBOL_CACHE[key]
+    icon = get_set_icon_content(set_code, rarity, size)
+    result = None
+    if icon:
+        pad = max(2, size // 10)
+        if icon["kind"] == "glyph":
+            l, t, r, b = icon["font"].getbbox(icon["char"])
+            mask = Image.new("L", (r - l + pad * 2, b - t + pad * 2), 0)
+            ImageDraw.Draw(mask).text((pad - l, pad - t), icon["char"], font=icon["font"], fill=255)
+        else:
+            alpha = icon["image"].getchannel("A")
+            mask = Image.new("L", (alpha.width + pad * 2, alpha.height + pad * 2), 0)
+            mask.paste(alpha, (pad, pad))
+        light, dark, edge = RARITY_GRADIENTS.get(rarity, RARITY_GRADIENTS["common"])
+        stroke = max(1, size // 24)
+        outline = mask.filter(ImageFilter.MaxFilter(stroke * 2 + 1))
+        ramp = Image.linear_gradient("L").rotate(-45, resample=Image.BILINEAR, expand=True)
+        ramp = ramp.crop((ramp.width // 4, ramp.height // 4, ramp.width * 3 // 4, ramp.height * 3 // 4))
+        ramp = ramp.resize(mask.size)                       # light at the top-left, dark at the bottom-right
+        fill = Image.composite(Image.new("RGB", mask.size, dark), Image.new("RGB", mask.size, light), ramp)
+        result = Image.new("RGBA", mask.size, edge + (0,))
+        result.putalpha(outline)
+        result.paste(fill, (0, 0), mask)
+        result = result.crop(result.getbbox() or (0, 0, 1, 1))
+    _SET_SYMBOL_CACHE[key] = result
+    return result
+
+
 def get_set_icon_content(set_code, rarity, size):
     """Resolve what to draw for a card's set symbol, trying (in order):
     1. Keyrune's own symbol for this exact set code (preferred - vector
@@ -1225,14 +1272,9 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
     if s["artist"] and artist:
         parts.append(_text_tile(f"- {artist}", _get_font(artist_size)))
     if s["set_symbol"] and info.get("set"):
-        rarity = info.get("rarity") or "common"
-        icon = get_set_icon_content(info["set"], rarity, int(artist_size * SET_ICON_SCALE))
-        if icon and icon["kind"] == "glyph":
-            parts.append(_text_tile(icon["char"], icon["font"],
-                                    fill=RARITY_COLORS.get(rarity.lower(), DEFAULT_RARITY_COLOR)))
-            nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
-        elif icon:
-            parts.append(_image_tile(icon["image"], shadow_alpha=220))
+        symbol = set_symbol_image(info["set"], info.get("rarity") or "common", int(artist_size * SET_ICON_SCALE))
+        if symbol:
+            parts.append(_image_tile(symbol, shadow_alpha=120, offsets=((1, 1), (2, 2))))
             nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
     if parts:
         rows.append(_row(parts, max(SET_ICON_GAP_MIN_PX, artist_size // 3), nudges))

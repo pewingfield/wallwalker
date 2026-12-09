@@ -216,7 +216,19 @@ def _state(**extra):
 
 
 def _items(icon):
-    return [i for i in icon.menu if i is not _Menu.SEPARATOR]
+    """Every item, with submenus (Tools) flattened in place."""
+    out = []
+
+    def walk(menu):
+        for i in menu:
+            if i is _Menu.SEPARATOR:
+                continue
+            if isinstance(i.action, _Menu):
+                walk(i.action)
+            else:
+                out.append(i)
+    walk(icon.menu)
+    return out
 
 
 def test_tray_menu_items_and_checked_state(fake_pystray):
@@ -225,6 +237,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
                                         "Appearance...", "Follow Scryfall", "Skip to next card",
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
+                                        "", "Refresh card library", "Stop library refresh", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -258,6 +271,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
             item(icon)
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
                         ("setup_openrgb",),
+                        ("library_refresh",), ("library_stop",), ("open_wallpapers",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
@@ -1234,3 +1248,39 @@ def test_exit_watchdog_forces_exit_and_logs_stacks(tmp_path, monkeypatch):
     assert exited.wait(5)
     assert codes == [1]
     assert "exit_watchdog" in log_file.read_text() or "Thread" in log_file.read_text()   # stacks were dumped
+
+
+
+def test_library_refresh_parses_progress_and_summary(tmp_path):
+    script = tmp_path / "fake_downloader.py"
+    script.write_text(
+        "import sys, time\n"
+        "print('2026-12-08 [INFO] Pending downloads: 300 (0 of them re-rendering existing wallpapers)')\n"
+        "for i in (50, 100, 300):\n"
+        "    print(f'\\r[{i*100//300:3d}%] {i}/300 - ok:{i} skip:0 err:0 - 9.0/s, ETA 0m10s', end='', flush=True)\n"
+        "    time.sleep(0.05)\n"
+        "print()\n"
+        "print('2026-12-08 [INFO] Complete: 300 downloaded, 0 skipped, 0 errors in 3.0s')\n",
+        encoding="utf-8")
+    done = []
+    finished = threading.Event()
+    lib = host_app.LibraryRefresh(lambda code, summary: (done.append((code, summary)), finished.set()),
+                                  command=[sys.executable, "-u", str(script)])
+    assert lib.start()
+    assert not lib.start()          # one at a time
+    assert finished.wait(10)
+    assert done == [(0, "300 downloaded, 0 skipped, 0 errors in 3.0s")]
+    assert lib.progress == (300, 300) and lib.status_text() == "Library: 100% (300/300)"
+    assert not lib.running
+
+
+def test_library_refresh_stop(tmp_path):
+    script = tmp_path / "slow.py"
+    script.write_text("import time\nprint('[  1%] 1/100', end='\\r', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+    finished = threading.Event()
+    lib = host_app.LibraryRefresh(lambda code, summary: finished.set(), command=[sys.executable, "-u", str(script)])
+    lib.start()
+    time.sleep(0.5)
+    assert lib.running
+    lib.stop()
+    assert finished.wait(10) and lib.stopped and not lib.running

@@ -30,21 +30,23 @@ FRAME_STYLES = ("none", "card", "modern", "m2003", "retro", "classic")
 # Scryfall's card "frame" values -> our style for "card" (each card's own era).
 ERA_STYLE = {"1993": "classic", "1997": "retro", "2003": "m2003", "2015": "modern", "future": "modern"}
 
-# Frame palettes from sampled cards: (frame color, text-bar color) per
+# Frame palettes from sampled cards, with gold (both eras) and most 2003
+# colors calibrated against the average frame color of real Scryfall scans
+# (the rendered texture's mean matched to it): (frame color, text-bar color) per
 # frame kind. Retro/classic have no bars; their second color is the
 # highlight used for the mottling.
 PALETTES = {
     "modern": {
         "W": ((226, 222, 205), (244, 241, 230)), "U": ((22, 103, 178), (205, 222, 238)),
         "B": ((38, 36, 34), (205, 200, 196)), "R": ((205, 64, 38), (242, 216, 200)),
-        "G": ((14, 110, 62), (204, 222, 206)), "gold": ((212, 176, 86), (243, 228, 180)),
+        "G": ((14, 110, 62), (204, 222, 206)), "gold": ((198, 168, 91), (243, 228, 180)),
         "artifact": ((168, 176, 184), (226, 231, 236)), "land": ((146, 112, 78), (232, 216, 194)),
     },
     "m2003": {
-        "W": ((232, 228, 210), (245, 243, 236)), "U": ((40, 110, 190), (214, 226, 240)),
-        "B": ((44, 42, 40), (212, 208, 204)), "R": ((214, 84, 46), (240, 222, 210)),
-        "G": ((40, 118, 66), (212, 226, 212)), "gold": ((222, 190, 92), (246, 232, 190)),
-        "artifact": ((176, 182, 188), (230, 233, 236)), "land": ((152, 118, 82), (236, 222, 200)),
+        "W": ((213, 205, 189), (245, 243, 236)), "U": ((64, 124, 184), (214, 226, 240)),
+        "B": ((44, 42, 40), (212, 208, 204)), "R": ((203, 93, 73), (240, 222, 210)),
+        "G": ((67, 116, 72), (212, 226, 212)), "gold": ((165, 142, 80), (246, 232, 190)),
+        "artifact": ((134, 144, 149), (230, 233, 236)), "land": ((147, 122, 101), (236, 222, 200)),
     },
     "retro": {
         "W": ((190, 184, 160), (242, 238, 222)), "U": ((30, 128, 196), (90, 180, 230)),

@@ -209,7 +209,7 @@ def test_artifacts_are_grey_and_lands_brown(style):
     ar, ag, ab = frames.PALETTES[style]["artifact"][0]
     lr, lg, lb = frames.PALETTES[style]["land"][0]
     assert max(ar, ag, ab) - min(ar, ag, ab) < 30          # grey: channels close together
-    assert lr > lg > lb and lr - lb > 50                    # brown: warm, red > green > blue
+    assert lr > lg > lb and lr - lb > 35                    # brown: warm, red > green > blue
 
 
 @pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])

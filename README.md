@@ -59,10 +59,10 @@ Everything is in the tray icon's right-click menu:
 | Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
 | Show a card... | Search for any card and show it on all monitors or one |
 | Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge; a card-style frame (Modern, 2003, Retro, Classic, or each card's own era) filling the bars beside the art or as a card layout; and the background (blurred art, solid color or black) - with a live preview |
+| Tools | Refresh card library (downloads new cards and re-renders old ones in the background, with progress and a Stop item - no need to run anything by hand), open the wallpaper folder, config file or log |
 | Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |
 | Skip to next card | Advances every monitor now |
 | Set up OpenRGB... | Shown until OpenRGB is set up |
-| Open config file / Open log file | Settings and diagnostics in your default editor |
 | Install update / What's new... | Shown when an update is available - see [Updates](#updates) |
 | Check for updates / Restart / Quit | |
 
@@ -130,7 +130,7 @@ don't report their previous state.
 | Disk | ~300 MB cache (configurable) | Tens of GB |
 | Setup | Nothing to download | A few hours to download |
 | Offline | Cycles what's cached | Everything available |
-| Updates | Always current - fetched from Scryfall | Weekly refresh task |
+| Updates | Always current - fetched from Scryfall | Weekly refresh task, or tray -> Tools -> Refresh card library |
 
 Both store just each card's art (plus its name, artist, set and so on);
 the app composes the background and text for each monitor as it shows a
@@ -229,7 +229,7 @@ too, e.g. `{"card": "Delver of Secrets", "monitor": 2, "hold": true}`
 
 ## Troubleshooting
 
-Start with the log: tray -> *Open log file* (`host_app.log` in the app
+Start with the log: tray -> *Tools* -> *Open log file* (`host_app.log` in the app
 folder). It records which monitors were found, how the windows were placed,
 what each RGB backend did, and any errors.
 

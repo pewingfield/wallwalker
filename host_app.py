@@ -1232,6 +1232,79 @@ def tray_icon_class():
     return FreshMenuIcon
 
 
+LIBRARY_PROGRESS = re.compile(r"\[\s*(\d+)%\]\s+(\d+)/(\d+)")
+
+
+class LibraryRefresh:
+    """Runs the library downloader (mtg_wallpapers.py) in the background
+    from the tray: no console window, progress parsed from its output,
+    stoppable. on_done(returncode, summary) is called from the reader
+    thread when it exits."""
+
+    def __init__(self, on_done, command=None, env=None):
+        self.on_done = on_done
+        self.command = command or [sys.executable, "-u", str(HERE / "mtg_wallpapers.py")]
+        self.env = env
+        self.proc = None
+        self.progress = None    # (done, total)
+        self.summary = ""
+        self.stopped = False
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def status_text(self):
+        if self.progress:
+            done, total = self.progress
+            return f"Library: {done * 100 // max(1, total)}% ({done:,}/{total:,})"
+        return "Library: starting..."
+
+    def start(self):
+        if self.running:
+            return False
+        self.progress, self.summary, self.stopped = None, "", False
+        self.proc = subprocess.Popen(
+            self.command, cwd=HERE, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            creationflags=0x08000000 if sys.platform == "win32" else 0)  # CREATE_NO_WINDOW
+        threading.Thread(target=self._read, daemon=True, name="library_refresh").start()
+        log.info("Library refresh started")
+        return True
+
+    def stop(self):
+        if self.running:
+            self.stopped = True
+            self.proc.terminate()
+
+    def _read(self):
+        buf = ""
+        while True:
+            chunk = self.proc.stdout.read1(4096) if hasattr(self.proc.stdout, "read1") else self.proc.stdout.read(4096)
+            if not chunk:
+                break
+            buf += chunk.decode("utf-8", "replace")
+            # Progress lines end in \r (redrawn in place), log lines in \n.
+            *lines, buf = re.split(r"[\r\n]", buf)
+            for line in lines:
+                self._line(line)
+        if buf:
+            self._line(buf)
+        code = self.proc.wait()
+        log.info("Library refresh ended (exit %s): %s", code, self.summary or "no summary")
+        self.on_done(code, self.summary)
+
+    def _line(self, line):
+        m = LIBRARY_PROGRESS.search(line)
+        if m:
+            self.progress = (int(m.group(2)), int(m.group(3)))
+        elif "Complete:" in line:
+            self.summary = line.split("Complete:", 1)[1].strip()
+        elif "All caught up" in line:
+            self.summary = "already up to date"
+        elif "[ERROR]" in line:
+            self.summary = line.split("[ERROR]", 1)[1].strip()
+
+
 def build_tray_icon(state):
     """state is main()'s shared dict. The checked= callables read it fresh
     every time the menu opens; clicks only enqueue onto UI_ACTIONS."""
@@ -1260,8 +1333,18 @@ def build_tray_icon(state):
             lambda icon, item: UI_ACTIONS.put(("setup_openrgb",)),
             visible=lambda item: not state.get("openrgb_ready", True),
         ),
-        pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
-        pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
+        pystray.MenuItem("Tools", pystray.Menu(
+            pystray.MenuItem(lambda item: state["library"].status_text() if state.get("library") else "",
+                             lambda icon, item: None, enabled=False,
+                             visible=lambda item: bool(state.get("library") and state["library"].running)),
+            pystray.MenuItem("Refresh card library", lambda icon, item: UI_ACTIONS.put(("library_refresh",)),
+                             visible=lambda item: not (state.get("library") and state["library"].running)),
+            pystray.MenuItem("Stop library refresh", lambda icon, item: UI_ACTIONS.put(("library_stop",)),
+                             visible=lambda item: bool(state.get("library") and state["library"].running)),
+            pystray.MenuItem("Open wallpaper folder", lambda icon, item: UI_ACTIONS.put(("open_wallpapers",))),
+            pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
+            pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
+        )),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
             lambda item: f"Install update ({state['update']['label']})" if state.get("update") else "Install update",
@@ -2636,6 +2719,24 @@ def main():
             open_config_file()
         elif name == "open_log":
             open_file(LOG_PATH)
+        elif name == "open_wallpapers":
+            folder = wallpaper_dir(state["cfg"])
+            folder.mkdir(parents=True, exist_ok=True)
+            open_file(folder)
+        elif name == "library_refresh":
+            start_library_refresh()
+        elif name == "library_stop":
+            state["library"].stop()
+            notify("Stopping the card library refresh - what's downloaded so far is kept.")
+        elif name == "library_done":
+            _, code, summary = action
+            if state["library"].stopped:
+                pass
+            elif code == 0:
+                notify(f"Card library refresh finished: {summary or 'done'}.")
+            else:
+                notify(f"Card library refresh failed: {summary or f'exit code {code}'}. See Tools > Open log file "
+                       "(downloader.log in the .meta folder).")
         elif name == "notify":
             notify(action[1])
         elif name == "update_check":
@@ -2771,6 +2872,30 @@ def main():
         elif not pin_state["host"] and desktop_host_available():
             log.info("Desktop wallpaper layer is available now - pinning")
             repin()
+
+    def start_library_refresh():
+        from tkinter import messagebox
+
+        cfg_now = state["cfg"]
+        if library_mode(cfg_now) == "stream" and not messagebox.askyesno(
+                "Download the full card library?",
+                "You're streaming cards right now. Refreshing downloads the full card library instead: every "
+                "card art Scryfall has, several GB, which takes a few hours the first time.\n\n"
+                "MTG Wallpapers switches to it once it's there. Go ahead?", parent=root):
+            return
+        env = dict(os.environ)
+        custom = cfg_now.get("wallpaper_dir")
+        if custom:
+            # The downloader writes to <MTG_WALLPAPER_DIR>/wallpapers.
+            if Path(custom).name.lower() == "wallpapers":
+                env["MTG_WALLPAPER_DIR"] = str(Path(custom).parent)
+            else:
+                log.warning("wallpaper_dir %s isn't a folder named 'wallpapers' - the downloader will use its "
+                            "default location", custom)
+        state["library"] = LibraryRefresh(lambda code, summary: UI_ACTIONS.put(("library_done", code, summary)),
+                                          env=env)
+        if state["library"].start():
+            notify("Refreshing the card library in the background - progress is under Tools in this menu.")
 
     def apply_appearance(values):
         try:

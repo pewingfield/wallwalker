@@ -41,7 +41,7 @@ PALETTES = {
         "W": ((226, 222, 205), (244, 241, 230)), "U": ((22, 103, 178), (205, 222, 238)),
         "B": ((38, 36, 34), (205, 200, 196)), "R": ((205, 64, 38), (242, 216, 200)),
         "G": ((14, 110, 62), (204, 222, 206)), "gold": ((198, 168, 91), (243, 228, 180)),
-        "artifact": ((168, 176, 184), (226, 231, 236)), "land": ((146, 112, 78), (232, 216, 194)),
+        "artifact": ((168, 176, 184), (226, 231, 236)), "land": ((104, 80, 58), (232, 216, 194)),
         "vehicle": ((150, 92, 56), (232, 210, 188)),
     },
     "m2003": {
@@ -163,7 +163,37 @@ def frame_kinds(info, style, split_colors=False):
     colors = [c for c in (info.get("colors") or []) if c in "WUBRG"]
     if style in ("modern", "future") and "Artifact" in type_line and colors:
         return "artifact", "artifact", kind
+    if style in ("modern", "future") and kind == "land":
+        return "land", "land", land_accent(info)
     return kind, kind, None
+
+
+BASIC_TYPES = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
+
+
+def land_accent(info):
+    """A land's colored trim (2015 frame on): the colors of mana it makes -
+    one color, a pair (left, right) for two, gold for three or more, none
+    for colorless lands. From produced_mana, or the basic land types in
+    its type line for files saved before that was recorded."""
+    produced = [c for c in (info.get("produced_mana") or []) if c in "WUBRG"]
+    if not produced:
+        subtypes = (info.get("type_line") or "").split("//")[0].split("—")[-1].split()
+        produced = [BASIC_TYPES[t] for t in subtypes if t in BASIC_TYPES]
+    colors = sorted(set(produced), key="WUBRG".index)
+    if len(colors) == 1:
+        return colors[0]
+    if len(colors) == 2:
+        pair = next(p for p in PAIR_ORDER if set(p) == set(colors))
+        return (pair[0], pair[1])
+    return "gold" if colors else None
+
+
+def accent_sides(accent):
+    """(left, right) accent kinds; a pair for two-color lands."""
+    if not accent:
+        return None, None
+    return (accent[0], accent[1]) if isinstance(accent, tuple) else (accent, accent)
 
 
 def frameless(info):
@@ -337,7 +367,11 @@ def _apply_motif(img, kind, base, seed):
     elif kind in ("artifact", "vehicle"):  # brushed metal
         img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, v - 128) * 2), light, 0.35)
         img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, 128 - v) * 2), dark, 0.25)
-    elif kind == "land":  # earth and stone
+    elif kind == "land":  # earth and stone: dark rock flecked with pale veins
+        img = _shade(img, _noise(size, 12, seed + 6).point(lambda v: max(0, v - 120) * 2), dark, 0.45)
+        veins = _ridges(_rough(size, 40, seed + 8), 16)
+        img = _shade(img, veins, (200, 180, 150), 0.3)
+        img = _shade(img, _speckle(size, 0.985), (220, 204, 176), 0.45)
         img = _shade(img, _ridges(_rough(size, 30, seed + 3), 14), dark, 0.3)
         img = _shade(img, _speckle(size, 0.96), dark, 0.45)
         img = _shade(img, _speckle(size, 0.98), light, 0.3)
@@ -611,7 +645,7 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     g = frame_geometry(art.size, area_size)
     W, H = g["size"]
     first, second, accent = frame_kinds(info, style, split_colors)
-    kind = accent or first
+    kind = accent_sides(accent)[0] or first
     seed = 7  # one texture per (size, color, style), cached - classic's marble is slow to compute
     out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
@@ -766,7 +800,11 @@ def split_kinds(info):
 
 
 def _accent(style, kind):
-    """A colored artifact's color bands: the frame color, a little brighter."""
+    """A colored artifact's (or land's) color bands: the frame color, a
+    little brighter. A pair of kinds: their mix."""
+    if isinstance(kind, tuple):
+        a, b = (_accent(style, k) for k in kind)
+        return tuple((x + y) // 2 for x, y in zip(a, b))
     return tuple(min(255, int(c * 1.12 + 6)) for c in PALETTES[style][kind][0])
 
 
@@ -962,7 +1000,8 @@ def future_arc_pips(canvas, box, info, base, show_mana=True, edge=None):
 
 def rim_color(style, left, right, accent):
     if accent:
-        return PALETTES[style][accent][0]
+        a, b = accent_sides(accent)
+        return tuple((x + y) // 2 for x, y in zip(PALETTES[style][a][0], PALETTES[style][b][0]))
     return tuple((a + b) // 2 for a, b in zip(PALETTES[style][left][0], PALETTES[style][right][0]))
 
 
@@ -1027,14 +1066,15 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
         d = ImageDraw.Draw(canvas)
         dark = tuple(int(c * 0.45) for c in accent_color)
         o = border_w
+        a_left, a_right = (_accent(style, k) for k in accent_sides(accent))
         if ax > 0:
-            for x0 in (o, W - o - band):
-                d.rectangle((x0, 0, x0 + band - 1, H), fill=accent_color)
+            for x0, color in ((o, a_left), (W - o - band, a_right)):
+                d.rectangle((x0, 0, x0 + band - 1, H), fill=color)
             d.line((o + band, 0, o + band, H), fill=dark, width=max(1, band // 6))
             d.line((W - o - band - 1, 0, W - o - band - 1, H), fill=dark, width=max(1, band // 6))
         if ay > 0:
-            for y0 in (o, H - o - band):
-                d.rectangle((0, y0, W, y0 + band - 1), fill=accent_color)
+            for y0, color in ((o, a_left), (H - o - band, a_right)):
+                d.rectangle((0, y0, W, y0 + band - 1), fill=color)
     if style == "future":
         canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas

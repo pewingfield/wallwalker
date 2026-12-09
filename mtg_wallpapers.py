@@ -108,7 +108,7 @@ RENDER_SCHEMA = "7.0"
 # version: adding a field patches existing files' JPEG comment in place
 # (patch_card_info) - lossless, no re-download. Keep its major equal to
 # RENDER_SCHEMA's.
-INFO_SCHEMA = "7.1"
+INFO_SCHEMA = "7.2"
 
 # Vertical gap, in px, between the name line's ink-bottom and the artist
 # row's ink-top. Measured ink-to-ink (see draw_overlay), not box-to-box, so
@@ -345,14 +345,15 @@ def _frame_info(card, face=None):
         "border_color": card.get("border_color") or "",
         "full_art": bool(card.get("full_art")),
         "layout": card.get("layout") or "",
+        "produced_mana": [c for c in (card.get("produced_mana") or []) if c in "WUBRGC"],
     }
 
 
 # Fields from an image target that are stored inside the wallpaper file.
 CARD_INFO_KEYS = ("name", "artist", "set", "rarity", "mana_cost",
                   "colors", "type_line", "frame", "frame_effects", "border_color",
-                  "full_art", "layout")
-_INFO_EMPTY = {"colors": [], "frame_effects": [], "full_art": False}
+                  "full_art", "layout", "produced_mana")
+_INFO_EMPTY = {"colors": [], "frame_effects": [], "full_art": False, "produced_mana": []}
 
 
 def image_targets(card):

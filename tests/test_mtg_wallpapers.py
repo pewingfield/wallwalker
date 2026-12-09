@@ -461,3 +461,25 @@ def test_layout_marks_render_on_the_side_bars(type_line, style):
     img = frames.draw_side_borders(art, info, style, (1920, 1080))
     plain = frames.draw_side_borders(art, {**info, "type_line": "Creature"}, style, (1920, 1080))
     assert img.size == (1920, 1080) and img.tobytes() != plain.tobytes()
+
+
+@pytest.mark.parametrize("info,accent", [
+    ({"type_line": "Basic Land — Forest"}, "G"),
+    ({"type_line": "Land — Island Swamp"}, ("U", "B")),
+    ({"type_line": "Land", "produced_mana": ["G", "U"]}, ("G", "U")),
+    ({"type_line": "Land", "produced_mana": ["W", "U", "B", "R", "G"]}, "gold"),
+    ({"type_line": "Land", "produced_mana": ["C"]}, None),
+])
+def test_land_trim_follows_the_mana_it_makes(info, accent):
+    import frames
+
+    full = {"colors": [], "frame": "2015", **info}
+    assert frames.land_accent(full) == accent
+    assert frames.frame_kinds(full, "modern") == ("land", "land", accent)
+    assert frames.frame_kinds(full, "retro")[2] is None   # no colored trim before 2015
+    img = frames.draw_side_borders(Image.new("RGB", (626, 457)), full, "modern", (1920, 1080))
+    assert img.size == (1920, 1080)
+
+
+def test_frame_info_records_produced_mana():
+    assert mtg_wallpapers._frame_info({"produced_mana": ["U", "B"]})["produced_mana"] == ["U", "B"]

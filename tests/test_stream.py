@@ -63,6 +63,7 @@ class _Scryfall:
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(stream, "MIN_GAP_SECONDS", 0)
+    monkeypatch.setattr(stream, "SLOW_GAP_SECONDS", 0)
 
 
 def test_fetch_random_saves_art_with_card_info_and_library_filenames(tmp_path):
@@ -158,3 +159,17 @@ def test_matching_ids_no_results_is_empty():
             return types.SimpleNamespace(status_code=404, json=lambda: {}, raise_for_status=lambda: None)
 
     assert stream.matching_ids("t:nothing", session=S(), sleep=lambda s: None) == set()
+
+
+def test_scryfall_rate_limit_gaps():
+    # scryfall.com/docs/api/rate-limits: 2/s for search, named, random and
+    # collection; 10/s otherwise. (Read from a fresh copy of the module -
+    # the autouse fixture zeroes the gaps in this one.)
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("stream_fresh", stream.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    for path in ("/cards/random", "/cards/named", "/cards/search", "/cards/collection"):
+        assert fresh.gap_for(path) >= 0.5
+    assert 0.1 <= fresh.gap_for("/cards/mh3/170") < 0.5

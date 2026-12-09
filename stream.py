@@ -23,7 +23,17 @@ import mtg_wallpapers
 log = logging.getLogger("stream")
 
 API = "https://api.scryfall.com"
-MIN_GAP_SECONDS = 0.15  # between our own API calls; Scryfall asks for <= ~10/s
+# Scryfall's limits (scryfall.com/docs/api/rate-limits): 2/s for
+# /cards/search, /cards/named, /cards/random and /cards/collection, 10/s for
+# everything else. A 429 locks the client out for 30 seconds. Kept a
+# little under both.
+MIN_GAP_SECONDS = 0.15
+SLOW_GAP_SECONDS = 0.6
+SLOW_ENDPOINTS = ("/cards/search", "/cards/named", "/cards/random", "/cards/collection")
+
+
+def gap_for(path):
+    return SLOW_GAP_SECONDS if path.startswith(SLOW_ENDPOINTS) else MIN_GAP_SECONDS
 
 
 class StreamFetcher:
@@ -44,7 +54,7 @@ class StreamFetcher:
     # --- API ------------------------------------------------------------
 
     def _get_json(self, path, params=None):
-        wait = self._last_call + MIN_GAP_SECONDS - time.monotonic()
+        wait = self._last_call + gap_for(path) - time.monotonic()
         if wait > 0:
             time.sleep(wait)
         self._last_call = time.monotonic()
@@ -160,5 +170,5 @@ def matching_ids(query, session=None, max_pages=1000, sleep=time.sleep):
         if not page.get("has_more"):
             break
         url, params = page["next_page"], None
-        sleep(MIN_GAP_SECONDS)
+        sleep(SLOW_GAP_SECONDS)
     return ids

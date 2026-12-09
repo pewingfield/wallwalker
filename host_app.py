@@ -80,7 +80,8 @@ DEFAULTS = {
     "wallpaper_dir": None,  # falls back to mtg_wallpapers.IMAGES_DIR if unset
     "stream_cache_dir": None,  # falls back to <MTG_WALLPAPER_DIR>\stream-cache
     "stream_cache_mb": 300,
-    "stream_query": "",        # optional Scryfall search to draw from, e.g. "set:dsk" or "t:dragon"
+    "stream_query": "",        # (older name for card_filter, streaming only)
+    "card_filter": "",         # only show cards matching this Scryfall search, e.g. "t:dragon" or "-is:funny"
     "interval_seconds": 60,
     "transition_seconds": 1.5,
     "transition_fps": 30,
@@ -482,10 +483,15 @@ class Library:
         self.singles = []     # files that aren't a face of a multi-image card
         self._faces = {}      # card key -> face paths, front first
         self.blocked = set()  # card ids the user chose never to see again
+        self.allowed = None   # card ids matching the card filter (None: no filter)
 
     def set_blocked(self, ids):
         self.blocked = {i.lower() for i in ids}
         self._mtime = None    # re-filter on the next refresh
+
+    def set_allowed(self, ids):
+        self.allowed = None if ids is None else {i.lower() for i in ids}
+        self._mtime = None
 
     def refresh(self, directory):
         directory = Path(directory)
@@ -497,8 +503,9 @@ class Library:
             return
         self._dir, self._mtime = directory, mtime
         self.files = list_images(directory)
-        if self.blocked:
-            self.files = [p for p in self.files if card_id(p) not in self.blocked]
+        if self.blocked or self.allowed is not None:
+            self.files = [p for p in self.files if card_id(p) not in self.blocked
+                          and (self.allowed is None or card_id(p) in self.allowed)]
         groups = {}
         for path in self.files:
             key = face_key(path)
@@ -1533,6 +1540,9 @@ def build_tray_icon(state):
             pystray.MenuItem(lambda item: f"Unblock all cards ({len(state.get('blocked') or [])})",
                              lambda icon, item: UI_ACTIONS.put(("unblock_all",)),
                              visible=lambda item: bool(state.get("blocked"))),
+            pystray.MenuItem(lambda item: f"Filter cards ({state['cfg'].get('card_filter')})..."
+                             if state["cfg"].get("card_filter") else "Filter cards...",
+                             lambda icon, item: UI_ACTIONS.put(("card_filter",))),
             pystray.MenuItem("Open wallpaper folder", lambda icon, item: UI_ACTIONS.put(("open_wallpapers",))),
             pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
             pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
@@ -1673,13 +1683,14 @@ class StreamWorker:
 
     def fetcher(self):
         cfg = self.get_cfg()
-        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), cfg.get("stream_query", ""))
+        query = cfg.get("card_filter") or cfg.get("stream_query", "")
+        key = (str(stream_cache_dir(cfg)), cfg.get("stream_cache_mb", 300), query)
         if key != self._fetcher_key:
             import stream
 
             make = self._factory or stream.StreamFetcher
             self._fetcher = make(stream_cache_dir(cfg),
-                                 max_mb=cfg.get("stream_cache_mb", 300), query=cfg.get("stream_query", ""))
+                                 max_mb=cfg.get("stream_cache_mb", 300), query=query)
             self._fetcher_key = key
         return self._fetcher
 
@@ -2843,6 +2854,8 @@ def main():
             rotator.start(first_delay_ms=rotator._interval_ms())
         for w in windows:
             w.cfg = new_cfg
+        if new_cfg.get("card_filter", "") != old.get("card_filter", ""):
+            root.after(0, update_card_filter)
         if any(new_cfg.get(k) != old.get(k) for k in APPEARANCE_KEYS):
             log.info("Appearance changed - redrawing")
             rotator.redraw(windows)
@@ -2977,6 +2990,37 @@ def main():
                     log.info("Blocked %s (%s)", card_name(path), cid)
                     notify(f"You won't see {card_name(path)} again (undo: Tools > Unblock all cards).")
                     rotator.fill([w])
+        elif name == "card_filter":
+            from tkinter import simpledialog
+
+            current = state["cfg"].get("card_filter", "")
+            answer = simpledialog.askstring(
+                "Filter cards",
+                "Only show cards matching this Scryfall search - e.g. t:dragon, c:g, -is:funny, "
+                "set:dsk or year>=2020. Leave empty to show everything.",
+                initialvalue=current, parent=root)
+            if answer is not None and answer.strip() != current:
+                try:
+                    save_config_values({"card_filter": answer.strip()}, state["cfg"])
+                except OSError:
+                    log.exception("Could not save the card filter")
+                apply_cfg({**state["cfg"], "card_filter": answer.strip()})
+        elif name == "filter_ready":
+            _, query, ids, error = action
+            if query != state["cfg"].get("card_filter", ""):
+                return                     # changed again meanwhile
+            if error:
+                log.warning("Card filter %r: lookup failed (%s) - showing everything for now", query, error)
+                notify(f"Couldn't look up the card filter ({error}) - showing every card for now.")
+                return
+            if not ids:
+                notify(f"No cards match the filter \"{query}\" - showing every card instead.")
+                rotator.library.set_allowed(None)
+                return
+            host_state = load_host_state()
+            host_state["card_filter"] = {"query": query, "ids": sorted(ids), "fetched": time.time()}
+            save_host_state(host_state)
+            apply_card_filter(ids)
         elif name == "unblock_all":
             host_state = load_host_state()
             host_state["blocked_cards"] = {}
@@ -3202,6 +3246,41 @@ def main():
         if state["library"].start() and not automatic:
             notify("Refreshing the card library in the background - progress is under Tools in this menu.")
 
+    def apply_card_filter(ids):
+        rotator.library.set_allowed(ids)
+        rotator.library.refresh(wallpaper_dir(state["cfg"]))
+        log.info("Card filter: %d matching printings, %d in the library", len(ids) if ids else 0,
+                 len(rotator.library.files))
+        if ids is not None and rotator.library.files:
+            rotator.fill([w for w in windows if card_id(getattr(w, "current_path", None) or "") not in ids])
+
+    def update_card_filter(force=False):
+        """Brings the library's filter in line with card_filter: cached ids
+        if they're for this query and under a week old, else a lookup on a
+        background thread (posts filter_ready)."""
+        query = (state["cfg"].get("card_filter") or "").strip()
+        if not query or library_mode(state["cfg"]) == "stream":
+            if rotator.library.allowed is not None:
+                apply_card_filter(None)
+            return
+        cached = load_host_state().get("card_filter") or {}
+        if not force and cached.get("query") == query and time.time() - cached.get("fetched", 0) < 7 * 86400:
+            if rotator.library.allowed is None:
+                apply_card_filter(set(cached.get("ids") or []))
+            return
+
+        def lookup():
+            try:
+                import stream
+
+                ids, error = stream.matching_ids(query), None
+            except Exception as exc:
+                ids, error = None, str(exc)[:120]
+            UI_ACTIONS.put(("filter_ready", query, ids, error))
+
+        log.info("Card filter %r: looking up matching cards on Scryfall", query)
+        threading.Thread(target=lookup, daemon=True, name="card_filter").start()
+
     def check_library_refresh():
         """Hourly: start the automatic refresh when it's due."""
         cfg_now = state["cfg"]
@@ -3317,11 +3396,13 @@ def main():
             return
         try:
             check_library_refresh()
+            update_card_filter()
         except Exception:
             log.exception("Library refresh check failed")
         root.after(3600 * 1000, library_refresh_tick)
 
     root.after(5 * 60 * 1000, library_refresh_tick)   # first check 5 minutes after start, then hourly
+    root.after(2000, update_card_filter)
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
     root.after(300, lambda: pin_state.update(host=pin_all(windows, cfg.get("pin_strategy", "auto"))))

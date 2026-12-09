@@ -137,3 +137,28 @@ class StreamFetcher:
         if not self.cache_dir.is_dir():
             return 0
         return sum(1 for p in self.cache_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+
+
+def matching_ids(query, session=None, max_pages=1000, sleep=time.sleep):
+    """The 8-hex id prefixes (what every wallpaper's filename ends with) of
+    every printing matching a Scryfall search - how the full library is
+    filtered without re-implementing Scryfall's search syntax. Returns a
+    set; empty when nothing matches. Raises on network/API errors other
+    than "no matches"."""
+    if session is None:
+        import requests
+        session = requests.Session()
+    ids = set()
+    url, params = f"{API}/cards/search", {"q": query, "unique": "prints", "include_extras": "true"}
+    for _ in range(max_pages):
+        r = session.get(url, params=params, headers=mtg_wallpapers.HEADERS, timeout=mtg_wallpapers.TIMEOUT_API)
+        if getattr(r, "status_code", 200) == 404:       # Scryfall's "no cards found"
+            break
+        r.raise_for_status()
+        page = r.json()
+        ids.update(c["id"][:8].lower() for c in page.get("data", []) if c.get("id"))
+        if not page.get("has_more"):
+            break
+        url, params = page["next_page"], None
+        sleep(MIN_GAP_SECONDS)
+    return ids

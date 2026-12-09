@@ -132,3 +132,29 @@ def test_evict_removes_oldest_but_never_whats_on_screen(tmp_path):
         files.append(p)
     assert f.evict(protect=[files[0]]) == 3
     assert [p.name for p in tmp_path.iterdir()] == [files[0].name]
+
+
+def test_matching_ids_pages_through_results():
+    pages = [
+        {"data": [{"id": "AABBCCDD-1111"}, {"id": "11223344-2222"}], "has_more": True, "next_page": "https://x/p2"},
+        {"data": [{"id": "99887766-3333"}], "has_more": False},
+    ]
+    calls = []
+
+    class S:
+        def get(self, url, params=None, **kw):
+            calls.append((url, params))
+            return types.SimpleNamespace(status_code=200, json=lambda: pages[len(calls) - 1],
+                                         raise_for_status=lambda: None)
+
+    ids = stream.matching_ids("t:dragon", session=S(), sleep=lambda s: None)
+    assert ids == {"aabbccdd", "11223344", "99887766"}
+    assert calls[0][1]["q"] == "t:dragon" and calls[1] == ("https://x/p2", None)
+
+
+def test_matching_ids_no_results_is_empty():
+    class S:
+        def get(self, *a, **kw):
+            return types.SimpleNamespace(status_code=404, json=lambda: {}, raise_for_status=lambda: None)
+
+    assert stream.matching_ids("t:nothing", session=S(), sleep=lambda s: None) == set()

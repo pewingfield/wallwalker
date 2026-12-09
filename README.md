@@ -137,7 +137,7 @@ don't report their previous state.
 
 Both store just each card's art (plus its name, artist, set and so on);
 the app composes the background and text for each monitor as it shows a
-card, so streaming looks exactly like the full library. `"stream_query"` limits it to any Scryfall
+card, so streaming looks exactly like the full library. `"card_filter"` (tray -> Tools -> Filter cards...) limits it to any Scryfall
 search, e.g. `"set:dsk"` or `"t:dragon"`. Switch with `install.bat -Full` or
 `install.bat -Lightweight`.
 
@@ -165,7 +165,7 @@ the log says which line and the defaults are used.
 | `wallpaper_dir` | `null` | Full library folder (default `%MTG_WALLPAPER_DIR%\wallpapers`, else `C:\MTGWallpapers\wallpapers`) |
 | `stream_cache_dir` | `null` | Streaming cache folder (default `%MTG_WALLPAPER_DIR%\stream-cache`) |
 | `stream_cache_mb` | `300` | Streaming cache size limit; oldest cards are removed first |
-| `stream_query` | `""` | Optional Scryfall search to stream from |
+| `stream_query` | `""` | Older name for `card_filter` (streaming only) |
 | `interval_seconds` | `60` | Time each card stays on screen |
 | `transition_seconds` | `1.5` | Cross-fade length |
 | `transition_fps` | `30` | Cross-fade frame rate (slower PCs show fewer frames, never a longer fade) |
@@ -190,6 +190,7 @@ the log says which line and the defaults are used.
 | `overlay_scale` | `1.0` | Size of the text and symbols |
 | `overlay_margin` | `1.0` | Distance from the screen edge |
 | `overlay_frame` | `"none"` | Card-style frame: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"`, `"future"` (Future Sight). Hybrid cards get a split frame and colored artifacts the artifact frame with a colored trim, as printed |
+| `card_filter` | `""` | Only show cards matching a Scryfall search, e.g. `t:dragon`, `c:g`, `-is:funny`, `year>=2020` (tray -> Tools -> Filter cards...). In full-library mode nothing is deleted - clearing it brings everything back |
 | `library_refresh_days` | `7` | Full library: how often the app downloads new cards from Scryfall by itself (0 = only when you choose Tools -> Refresh card library) |
 | `overlay_cards` | `"auto"` | Cards per screen: `"auto"` shows 2 on 21:9 ultrawides and 3 on 32:9 (main card in the middle, a double-faced card's back beside its front), or force `"1"`, `"2"`, `"3"` |
 | `overlay_split_colors` | `false` | Side borders: a two-color card gets one color per side (in pair order, e.g. red left, green right) instead of gold |

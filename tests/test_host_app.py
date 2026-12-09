@@ -239,7 +239,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
                                         *["Open on Scryfall", "Never show this card"] * 4,
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "", "Refresh card library", "Stop library refresh",
-                                        "Unblock all cards (0)", "Open wallpaper folder",
+                                        "Unblock all cards (0)", "Filter cards...", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -275,7 +275,8 @@ def test_tray_clicks_only_enqueue(fake_pystray):
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
                         *[a for i in range(4) for a in (("card_open", i), ("card_block", i))],
                         ("setup_openrgb",),
-                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("open_wallpapers",),
+                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",),
+                        ("open_wallpapers",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
@@ -1439,5 +1440,18 @@ def test_blocked_cards_leave_the_library(tmp_path):
     lib.refresh(d)
     assert [p.name for p in lib.files] == ["Lightning Bolt [M10-146] aabbccdd.jpg"]
     lib.set_blocked([])
+    lib.refresh(d)
+    assert len(lib.files) == 3
+
+
+
+def test_card_filter_limits_the_library(tmp_path):
+    d = _library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg", "Shock [M21-159] 99999999.jpg"])
+    lib = host_app.Library()
+    lib.set_allowed({"aabbccdd", "99999999"})
+    lib.set_blocked(["99999999"])                  # blocking still wins
+    lib.refresh(d)
+    assert [p.name for p in lib.files] == ["Lightning Bolt [M10-146] aabbccdd.jpg"]
+    lib.set_allowed(None)
     lib.refresh(d)
     assert len(lib.files) == 3

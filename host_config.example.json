@@ -40,5 +40,6 @@
   "overlay_frame_layout": "sides",
   "overlay_split_colors": false,
   "overlay_cards": "auto",
-  "library_refresh_days": 7
+  "library_refresh_days": 7,
+  "card_filter": ""
 }

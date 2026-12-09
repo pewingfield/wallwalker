@@ -451,7 +451,7 @@ def test_card_layout_kinds(type_line, layout, kind):
 
 
 @pytest.mark.parametrize("type_line", ["Legendary Planeswalker — Ajani", "Enchantment — Saga",
-                                       "Enchantment — Class", "Creature — Faerie // Sorcery — Adventure"])
+                                       "Enchantment — Class"])
 @pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
 def test_layout_marks_render_on_the_side_bars(type_line, style):
     import frames
@@ -508,3 +508,14 @@ def test_side_border_caption_sits_on_the_art():
     right_bar = (1920 - bar // 2, 0, 1920, 1080)
     assert with_text.crop(right_bar).tobytes() == without.crop(right_bar).tobytes()   # nothing on the frame
     assert with_text.tobytes() != without.tobytes()
+
+
+def test_adventures_get_no_bar_panel():
+    import frames
+
+    info = {"colors": ["R"], "type_line": "Creature — Human // Instant — Adventure", "frame": "2015",
+            "frame_effects": [], "border_color": "black", "layout": "adventure"}
+    art = Image.new("RGB", (626, 457), (90, 90, 90))
+    plain = frames.draw_side_borders(art, {**info, "type_line": "Creature — Human", "layout": "normal"}, "modern",
+                                     (1920, 1080))
+    assert frames.draw_side_borders(art, info, "modern", (1920, 1080)).tobytes() == plain.tobytes()

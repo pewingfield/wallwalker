@@ -493,16 +493,17 @@ def _badge(d, center, r, fill, edge, sides=6):
 
 
 def draw_layout_marks(canvas, info, style, left_kind, right_kind, ax, border_w):
-    """What sets a planeswalker, saga, class or adventure frame apart,
+    """What sets a planeswalker, saga or class frame apart,
     carried onto the side bars (landscape screens, ax = bar width):
     - planeswalker: a dark metal rail down the outer edge of each bar,
       with a loyalty shield at the foot of the right one;
     - saga: chapter badges (I, II, III) down the left bar, as printed
       down the left of the card;
-    - class: level banners across the right bar;
-    - adventure: the storybook page in the lower left bar."""
+    - class: level banners across the right bar.
+    (Adventures get nothing: their storybook page drawn on a bar looked
+    like a stray panel.)"""
     kind = card_layout_kind(info)
-    if not kind or ax < 24:
+    if kind not in ("planeswalker", "saga", "class") or ax < 24:
         return canvas
     W, H = canvas.size
     o = border_w
@@ -553,20 +554,6 @@ def draw_layout_marks(canvas, info, style, left_kind, right_kind, ax, border_w):
                       fill=rlight + (255,), outline=ink)
             font = _fit_font("bold", int(bh * 0.62), label, (x1 - x0) * 0.8)
             d.text((mid, y + bh / 2), label, font=font, fill=ink, anchor="mm")
-    elif kind == "adventure":
-        pad = max(4, ax // 9)
-        box = (o + pad, H * 0.55, ax - pad, H - o - pad)
-        d.rectangle((box[0] + 3, box[1] + 4, box[2] + 3, box[3] + 4), fill=(0, 0, 0, 110))
-        d.rectangle(box, fill=llight + (245,), outline=tuple(int(c * 0.5) for c in lbase) + (255,),
-                    width=max(2, pad // 3))
-        # Title strip in the frame color at the top of the page.
-        strip = (box[0], box[1], box[2], box[1] + max(8, (box[3] - box[1]) // 9))
-        d.rectangle(strip, fill=lbase + (255,), outline=ink, width=max(1, pad // 4))
-        # Ruled lines like a page of text.
-        step = int(max(6, (box[3] - strip[3]) // 9))
-        for y in range(int(strip[3] + step), int(box[3] - step // 2), step):
-            d.line((box[0] + pad, y, box[2] - pad, y), fill=tuple(int(c * 0.75) for c in llight) + (200,),
-                   width=1)
     out = canvas.convert("RGBA")
     out.alpha_composite(layer)
     return out.convert("RGB")

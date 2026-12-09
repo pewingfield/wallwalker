@@ -1299,9 +1299,10 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
 
         if frames.resolve_style(s["frame"], info) and s["frame_layout"] == "sides":
             # Future Sight puts the mana cost down its own lane on the left.
-            lane = frames.resolve_style(s["frame"], info) == "future" and frames.future_lane_shown(art.size, size)
+            # Future Sight shows the mana cost down its own lane, never in a corner.
+            future = frames.resolve_style(s["frame"], info) == "future"
             img = frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"], s["mana_cost"])
-            return draw_overlay(img, info, {**s, "mana_cost": False} if lane else s, insets)
+            return draw_overlay(img, info, {**s, "mana_cost": False} if future else s, insets)
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
@@ -1360,18 +1361,26 @@ def compose_multi(cards, size, style=None, insets=(0, 0, 0, 0)):
             framed = True
     if not framed:
         canvas = render_to_canvas(main_art, size, s["background"], with_art=False)
-    for (art, info), box in zip(cards, boxes):
+    future_main = False
+    for i, ((art, info), box) in enumerate(zip(cards, boxes)):
         panel = art.convert("RGB").resize((box[2] - box[0], box[3] - box[1]), Image.LANCZOS)
         if framed:
-            card_style = frames.resolve_style(s["frame"], info) if info else frame_style
-            canvas = frames.art_window(canvas, panel, box, card_style or frame_style, rim)
+            card_style = (frames.resolve_style(s["frame"], info) if info else None) or frame_style
+            canvas = frames.art_window(canvas, panel, box, card_style, rim)
+            if i == 0 and card_style == "future":
+                # Future Sight shows the mana cost down its lane, not in a corner.
+                kind = frames.frame_kinds(info, "future", s["split_colors"])[0]
+                canvas = frames.future_arc_pips(canvas, box, info, frames.PALETTES["future"][kind][0],
+                                                s["mana_cost"])
+                future_main = True
         else:
             canvas.paste(panel, box[:2])
     # Text: the main card as configured; companions smaller, without mana cost.
     for i, ((art, info), box) in enumerate(zip(cards, boxes)):
         if not info:
             continue
-        panel_style = s if i == 0 else {**s, "mana_cost": False, "scale": s["scale"] * 0.8}
+        panel_style = ({**s, "mana_cost": False} if future_main else s) if i == 0 else \
+            {**s, "mana_cost": False, "scale": s["scale"] * 0.8}
         bottom_inset = max(0, insets[3] - (size[1] - box[3]))
         region = canvas.crop(box)
         region = draw_overlay(region, info, panel_style, (0, 0, 0, bottom_inset))

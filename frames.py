@@ -411,10 +411,22 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     type_y = art_y + ah + gap
     bar_x0, bar_x1 = ax - round(side * 0.45), ax + aw + round(side * 0.45)
 
-    # Art window (rounded on Future Sight).
+    # Art window (Future Sight: the porthole, its rails and the mana lane).
     window = art.resize((aw, ah), Image.LANCZOS)
-    art_radius = round(ah * 0.06) if style == "future" else 0
-    out.paste(window, (ax, art_y), _rounded_mask(window.size, art_radius) if art_radius else None)
+    art_radius = 0
+    if style == "future":
+        pad = max(8, ah // 8)     # room for the pip sockets curving out past the art's edge
+        crop = (max(0, ax - pad), max(0, art_y - pad), min(W, ax + aw + pad), min(H, art_y + ah + pad))
+        region = out.crop(crop)
+        alpha = region.getchannel("A")
+        base = PALETTES[style][first][0]
+        box = (ax - crop[0], art_y - crop[1], ax - crop[0] + aw, art_y - crop[1] + ah)
+        rgb = future_window(region.convert("RGB"), window, box, base)
+        rgb = future_arc_pips(rgb, box, info, base, show.get("mana_cost", True), edge=max(2, ah // 260))
+        rgb.putalpha(alpha)
+        out.paste(rgb, crop[:2])
+    else:
+        out.paste(window, (ax, art_y))
     d = ImageDraw.Draw(out, "RGBA")
     if style == "classic":
         _bevel(out, (ax - 4, art_y - 4, ax + aw + 3, art_y + ah + 3), 4, light=(255, 255, 255, 110),
@@ -423,7 +435,7 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
         d.rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), outline=(20, 18, 16, 230), width=2)
         _bevel(out, (ax - 5, art_y - 5, ax + aw + 4, art_y + ah + 4), 3, light=(0, 0, 0, 90),
                dark=(255, 255, 255, 70))
-    else:
+    elif style != "future":
         if accent:   # colored artifact: the card's color as trim around the art
             trim = PALETTES[style][accent][0] + (255,)
             d.rounded_rectangle((ax - 6, art_y - 6, ax + aw + 5, art_y + ah + 5), art_radius + 6 if art_radius else 0,
@@ -455,7 +467,7 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
 
     # Title: name left, mana cost right.
     cost_w = 0
-    if show.get("mana_cost") and info.get("mana_cost"):
+    if show.get("mana_cost") and info.get("mana_cost") and style != "future":   # Future Sight: in its lane
         pips = mw.render_mana_cost_row(info["mana_cost"], round(bar * 0.62))
         if pips:
             cost_w = pips.width
@@ -629,47 +641,78 @@ def _vertical_pips(mana_cost, pip):
     return col
 
 
-def future_lane(canvas, bar_width, info, base, show_mana=True):
-    """The left lane: a metallic-railed channel down the left bar with a
-    round badge at the top and the mana cost running down it."""
-    W, H = canvas.size
-    edge = max(2, min(W, H) // 300)
-    lane_w = min(round(bar_width * 0.5), round(H * 0.085))
-    if lane_w < H * 0.035:
-        return canvas
-    # Work on just the bar (fast), then paste it back.
-    full = canvas
-    canvas = full.crop((0, 0, bar_width, H))
-    cx = round(bar_width * 0.5)
-    x0, x1 = cx - lane_w // 2, cx + lane_w // 2
-    y0, y1 = round(H * 0.05), round(H * 0.95)
+TYPE_ICON_ORDER = ("creature", "battle", "instant", "sorcery", "enchantment", "artifact", "land")
 
-    def lane(g):
-        m = Image.new("L", canvas.size, 0)
-        ImageDraw.Draw(m).rounded_rectangle((x0 - g, y0 - g, x1 + g, y1 + g), lane_w // 2 + g, fill=255)
-        return m
 
-    inside = Image.new("RGB", canvas.size, tuple(int(c * 0.55) for c in base))
-    canvas = Image.composite(inside, canvas, lane(0).point(lambda v: v * 120 // 255))
-    canvas = _rails(canvas, lane, edge, base)
+def _type_icon(info, size, base):
+    """The card type's icon for Future Sight's badge (from the Mana font),
+    as an RGBA image, or None."""
+    type_line = (info.get("type_line") or "").split("//")[0].lower()
+    code = next((t for t in TYPE_ICON_ORDER if t in type_line), None)
+    char = mw._load_mana_map().get(code) if code else None
+    font = mw._get_mana_font(size) if char else None
+    if not font:
+        return None
+    l, t, r, b = font.getbbox(char)
+    icon = Image.new("RGBA", (r - l + 4, b - t + 4), (0, 0, 0, 0))
+    ImageDraw.Draw(icon).text((2 - l, 2 - t), char, font=font, fill=tuple(int(c * 0.35) for c in base) + (255,))
+    return icon
 
-    # Badge at the top of the lane.
-    badge = lane_w - edge * 4
-    by = y0 + edge * 2
+
+def _socket(canvas, center, diameter, base, edge, pip=None, badge=False):
+    """A round, rail-edged socket (Future Sight's pip holders and badge),
+    with an optional image (pip or type icon) in it. Drawn on a small crop."""
+    cx, cy = center
+    pad = edge * 6
+    r = diameter / 2
+    crop = (round(cx - r - pad), round(cy - r - pad), round(cx + r + pad), round(cy + r + pad))
+    region = canvas.crop(crop)
+    lx, ly = cx - crop[0], cy - crop[1]
 
     def disc(g):
-        m = Image.new("L", canvas.size, 0)
-        ImageDraw.Draw(m).ellipse((cx - badge // 2 - g, by - g, cx + badge // 2 + g, by + badge + g), fill=255)
+        m = Image.new("L", region.size, 0)
+        ImageDraw.Draw(m).ellipse((lx - r - g, ly - r - g, lx + r + g, ly + r + g), fill=255)
         return m
 
-    canvas = Image.composite(Image.new("RGB", canvas.size, _metal(base)), canvas, disc(0).point(lambda v: v // 3))
-    canvas = _rails(canvas, disc, max(1, edge // 2), base)
+    region.paste(_metal(base) if badge else tuple(int(c * 0.5) for c in base), (0, 0),
+                 disc(0).point(lambda v: v * (150 if badge else 170) // 255))
+    _rails(region, disc, edge, base)
+    if pip is not None:
+        region.paste(pip, (round(lx - pip.width / 2), round(ly - pip.height / 2)), pip)
+    canvas.paste(region, crop[:2])
+
+
+def future_arc_pips(canvas, box, info, base, show_mana=True, edge=None):
+    """Future Sight's mana cost: a badge, then each mana symbol in its own
+    railed socket, stepping down around the outside of the porthole's arc
+    (in the frame the arc leaves at the top-left of the art's box)."""
+    import re as _re
+
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    radius = h * 0.62                      # same arc as _porthole
+    cx, cy = x0 + radius, (y0 + y1) / 2
+    edge = edge or max(2, min(canvas.size) // 300)
+    pip_size = max(12, round(h * 0.066))
+    socket = pip_size + edge * 4
+    ring = radius + socket / 2 + edge * 6  # just outside the arc's rails
+    items = [_type_icon(info, round(socket * 0.62), base)]   # the type badge first
     if show_mana:
-        pips = _vertical_pips(info.get("mana_cost"), round(lane_w * 0.72))
-        if pips:
-            canvas.paste(pips, (cx - pips.width // 2, by + badge + edge * 6), pips)
-    full.paste(canvas, (0, 0))
-    return full
+        for tok in _re.findall(r"\{[^}]+\}", info.get("mana_cost") or ""):
+            pip = mw.render_mana_cost_row(tok, pip_size)
+            if pip:
+                items.append(pip)
+    if len(items) == 1 and not show_mana:
+        return canvas
+    angle = math.asin(min(1.0, (cy - y0 - socket * 0.75) / ring))
+    step = (socket + edge * 3) / ring
+    for i, item in enumerate(items):
+        px, py = cx - ring * math.cos(angle), cy - ring * math.sin(angle)
+        if py + socket / 2 > y1:
+            break
+        _socket(canvas, (px, py), socket, base, edge, item, badge=(i == 0))
+        angle -= step
+    return canvas
 
 
 def rim_color(style, left, right, accent):
@@ -713,18 +756,9 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
         return canvas
     rim = rim_color(style, first, second, accent)
     canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim)
-    if style == "future" and ax > 0:
-        canvas = future_lane(canvas, ax, info, PALETTES[style][first][0], show_mana)
+    if style == "future":
+        canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas
-
-
-def future_lane_shown(art_size, size):
-    """Whether draw_side_borders draws Future Sight's mana lane (it needs
-    bars at the sides wide enough to hold it)."""
-    W, H = size
-    scale = min(W / art_size[0], H / art_size[1])
-    bar = (W - art_size[0] * scale) / 2
-    return min(bar * 0.5, H * 0.085) >= H * 0.035
 
 
 def background_for(info, style, size, split_colors=False):

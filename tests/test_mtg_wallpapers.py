@@ -284,3 +284,17 @@ def test_hybrid_pip_colors_match_their_glyph_halves():
     near = lambda px, c: sum(abs(a - b) for a, b in zip(px, c)) < 60
     assert near(pip.getpixel((14, 30)), g) or near(pip.getpixel((30, 10)), g)     # left / top edge: green
     assert near(pip.getpixel((46, 30)), w) or near(pip.getpixel((30, 50)), w)     # right / bottom edge: white
+
+
+@pytest.mark.parametrize("layout,size", [("sides", (1920, 1080)), ("sides", (1080, 1920)), ("card", (1920, 1080))])
+def test_future_sight_mana_goes_around_the_arc_not_in_a_corner(layout, size):
+    from PIL import ImageChops
+    art = Image.new("RGB", (626, 457), (128, 128, 128))
+    info = {"name": "", "colors": ["G"], "type_line": "Creature", "mana_cost": "{3}{G}{G}", "frame": "future"}
+    style = {"frame": "future", "frame_layout": layout}
+    with_mana = mtg_wallpapers.compose_wallpaper(art, size, info, {**style, "mana_cost": True})
+    without = mtg_wallpapers.compose_wallpaper(art, size, info, {**style, "mana_cost": False})
+    diff = ImageChops.difference(with_mana, without).convert("L").point(lambda v: 255 if v > 30 else 0).getbbox()
+    assert diff is not None                                       # the pips were drawn...
+    assert diff[2] < size[0] * 0.6                                # ...on the left, around the arc,
+    assert diff[3] < size[1] * 0.75                               # ...and not in the top-right corner

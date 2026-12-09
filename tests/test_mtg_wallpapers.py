@@ -348,7 +348,7 @@ def test_printed_border_at_the_screen_edges(border, expect):
     art = Image.new("RGB", (626, 457), (128, 128, 128))
     info = {"name": "", "colors": ["R"], "type_line": "Creature", "border_color": border}
     out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "retro", "frame_layout": "sides"})
-    edge = out.getpixel((2, 540))
+    edge = out.getpixel((7, 540))   # mid-band
     assert (min(edge) > 150 and max(edge) - min(edge) < 30) == expect     # a light, neutral band
 
 

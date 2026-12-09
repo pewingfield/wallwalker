@@ -39,5 +39,6 @@
   "overlay_frame": "none",
   "overlay_frame_layout": "sides",
   "overlay_split_colors": false,
-  "overlay_cards": "auto"
+  "overlay_cards": "auto",
+  "library_refresh_days": 7
 }

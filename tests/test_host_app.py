@@ -1389,3 +1389,26 @@ def test_render_screen_ultrawide(tmp_path):
     cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     assert img.getpixel((cx, cy))[0] > 150                          # main (red) in the middle
     assert img.getpixel((200, 720))[1] > 150 or img.getpixel((400, 720))[1] > 150   # green companion on the left
+
+
+def test_library_refresh_due():
+    day = 86400
+    now = 100 * day
+    assert host_app.library_refresh_due(now, 7, None, None)                    # never refreshed
+    assert not host_app.library_refresh_due(now, 7, now - 3 * day, None)       # refreshed 3 days ago
+    assert host_app.library_refresh_due(now, 7, now - 8 * day, now - 8 * day)  # a week+ ago (PC was off: catches up)
+    assert not host_app.library_refresh_due(now, 0, None, None)                # turned off
+    # Failed an hour ago: wait; failed 7 hours ago: try again.
+    assert not host_app.library_refresh_due(now, 7, now - 10 * day, now - 3600)
+    assert host_app.library_refresh_due(now, 7, now - 10 * day, now - 7 * 3600)
+    # Running/started a minute ago after a success last week: don't start a second one.
+    assert not host_app.library_refresh_due(now, 7, now - 8 * day, now - 60)
+
+
+def test_host_state_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_app, "STATE_PATH", tmp_path / "host_state.json")
+    assert host_app.load_host_state() == {}
+    host_app.save_host_state({"library_refresh_ok": 123.0})
+    assert host_app.load_host_state() == {"library_refresh_ok": 123.0}
+    (tmp_path / "host_state.json").write_text("not json", encoding="utf-8")
+    assert host_app.load_host_state() == {}

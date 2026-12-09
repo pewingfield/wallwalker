@@ -14,7 +14,8 @@
 #      fetched from Scryfall as needed - good for laptops / small drives)
 #   4. Full library only: optionally renders it if the folder is empty
 #   5. Removes the old Wallpaper Engine-era server task, if registered (earlier versions)
-#   6. Registers the weekly refresh task and the at-logon host task
+#   6. Registers the at-logon host task (the app refreshes the library itself,
+#      weekly - the old separate refresh task is removed if present)
 #   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
 #   8. Offers to set up OpenRGB (fans/RAM/motherboard RGB) - setup-openrgb.ps1
 #   9. Starts the host
@@ -296,7 +297,7 @@ if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $
                 Push-Location $here
                 try { & $python (Join-Path $here "mtg_wallpapers.py") } finally { Pop-Location }
             } else {
-                Write-Host "  Skipped - the weekly refresh task will fill it, or run update.bat yourself."
+                Write-Host "  Skipped - MTG Wallpapers starts downloading it a few minutes after it starts (progress: tray > Tools)."
             }
         }
     }
@@ -308,16 +309,13 @@ Remove-TaskIfPresent $legacyTask
 Write-Host "  (If Wallpaper Engine itself is still installed, unsubscribe the MTG wallpaper or quit WE so it doesn't fight this for the desktop.)"
 
 # --- 6. Scheduled tasks -----------------------------------------------------
-Step "Registering scheduled tasks"
+Step "Registering the at-logon task"
 Stop-RunningHost
 # 6>$null: those scripts' own Write-Host hints (stream 6 in PS 5+) would
 # just repeat what this installer already handles.
-if ($streaming) {
-    Remove-TaskIfPresent $updateTask   # streaming needs no weekly render
-} else {
-    & (Join-Path $here "register-task.ps1") 6>$null | Out-Null
-    Write-Host "  $updateTask - weekly refresh, Sundays 3am"
-}
+# The app refreshes the full library itself now (weekly, from the tray app),
+# so the separate refresh task from older versions would only run it twice.
+Remove-TaskIfPresent $updateTask
 & (Join-Path $here "register-host-task.ps1") 6>$null | Out-Null
 Write-Host "  $hostTask - starts the slideshow + tray icon at logon"
 

@@ -132,7 +132,7 @@ don't report their previous state.
 | Disk | ~300 MB cache (configurable) | About 7 GB (~55,000 card arts) |
 | Setup | Nothing to download | A few hours to download |
 | Offline | Cycles what's cached | Everything available |
-| Updates | Always current - fetched from Scryfall | Weekly refresh task, or tray -> Tools -> Refresh card library |
+| Updates | Always current - fetched from Scryfall | Automatically every week (`library_refresh_days`), or anytime from tray -> Tools -> Refresh card library |
 
 Both store just each card's art (plus its name, artist, set and so on);
 the app composes the background and text for each monitor as it shows a
@@ -189,6 +189,7 @@ the log says which line and the defaults are used.
 | `overlay_scale` | `1.0` | Size of the text and symbols |
 | `overlay_margin` | `1.0` | Distance from the screen edge |
 | `overlay_frame` | `"none"` | Card-style frame: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"`, `"future"` (Future Sight). Hybrid cards get a split frame and colored artifacts the artifact frame with a colored trim, as printed |
+| `library_refresh_days` | `7` | Full library: how often the app downloads new cards from Scryfall by itself (0 = only when you choose Tools -> Refresh card library) |
 | `overlay_cards` | `"auto"` | Cards per screen: `"auto"` shows 2 on 21:9 ultrawides and 3 on 32:9 (main card in the middle, a double-faced card's back beside its front), or force `"1"`, `"2"`, `"3"` |
 | `overlay_split_colors` | `false` | Side borders: a two-color card gets one color per side (in pair order, e.g. red left, green right) instead of gold |
 | `overlay_frame_layout` | `"sides"` | `"sides"`: the frame fills the bars beside the art; `"card"`: the art inside the top half of a card |
@@ -267,7 +268,7 @@ origin v1.0.0`); the Release workflow tests it and publishes the zip.
 | `rotation_overrides.py` | Manual rotation fixes for art Scryfall stores sideways |
 | `install.bat` / `install.ps1` | Installer and `-Uninstall` |
 | `setup-openrgb.ps1` | OpenRGB install + elevated on-demand task |
-| `host.bat`, `register-host-task.ps1`, `update.bat`, `register-task.ps1` | Launcher and scheduled tasks |
+| `host.bat`, `register-host-task.ps1`, `update.bat` | Launcher, at-logon task, and a manual library refresh |
 | `browser-extension/` | Follow Scryfall extension (Edge/Chrome) |
 | `tools/` | Art-rotation audit tooling |
 | `tests/` | pytest suite |

@@ -32,7 +32,7 @@ USER_AGENT = f"mtg-wallpapers-updater (+https://github.com/{REPO})"
 
 # Never overwritten by a zip update: the user's settings, logs, transient
 # files and anything generated on this machine.
-PRESERVE = {"host_config.json", "host_config.json.bak", "host_app.quit", "mtg_wallpapers.ico",
+PRESERVE = {"host_config.json", "host_config.json.bak", "host_app.quit", "mtg_wallpapers.ico", "host_state.json",
             "requests", "stream-cache", ".git", "__pycache__"}
 
 

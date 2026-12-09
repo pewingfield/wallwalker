@@ -60,6 +60,7 @@ except OSError:
     __version__ = "0.0.0"
 CONFIG_PATH = HERE / "host_config.json"
 LOG_PATH = HERE / "host_app.log"
+STATE_PATH = HERE / "host_state.json"   # the host's own bookkeeping, not settings
 # install.ps1 creates this to ask a running host to shut down cleanly
 # (releasing RGB devices) instead of killing it outright.
 QUIT_REQUEST_PATH = HERE / "host_app.quit"
@@ -117,6 +118,7 @@ DEFAULTS = {
     "overlay_frame_layout": "sides",  # sides: frame fills the bars beside the art | card: a card's top half
     "overlay_split_colors": False,  # sides layout: two-color cards get one color per bar instead of gold
     "overlay_cards": "auto",     # cards per screen: auto (2 on 21:9, 3 on 32:9) | 1 | 2 | 3
+    "library_refresh_days": 7,   # full-library mode: download new cards this often (0 = never automatically)
     "overlay_avoid_taskbar": True,
 }
 
@@ -1315,6 +1317,61 @@ def tray_icon_class():
     return FreshMenuIcon
 
 
+def load_host_state():
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_host_state(data):
+    tmp = STATE_PATH.with_suffix(".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        log.warning("Could not save %s", STATE_PATH.name, exc_info=True)
+
+
+RETRY_FAILED_REFRESH_HOURS = 6
+
+
+def library_refresh_due(now, days, last_ok, last_attempt):
+    """Whether the automatic library refresh should run now. days <= 0:
+    never. A refresh that failed is retried after a few hours rather than
+    a week. Times are epoch seconds (None: never)."""
+    if not days or days <= 0:
+        return False
+    if last_attempt and now - last_attempt < RETRY_FAILED_REFRESH_HOURS * 3600 and \
+            (not last_ok or last_attempt > last_ok):
+        return False
+    return last_ok is None or now - last_ok >= days * 86400
+
+
+LEGACY_REFRESH_TASK = "MTG Wallpaper Update"
+
+
+def remove_legacy_refresh_task():
+    """Older installs refreshed the library from a Windows scheduled task;
+    the app does it itself now, so the task would only run it twice."""
+    if sys.platform != "win32":
+        return
+    try:
+        flags = 0x08000000  # CREATE_NO_WINDOW
+        found = subprocess.run(["schtasks", "/Query", "/TN", LEGACY_REFRESH_TASK], capture_output=True,
+                               creationflags=flags, timeout=20)
+        if found.returncode == 0:
+            gone = subprocess.run(["schtasks", "/Delete", "/TN", LEGACY_REFRESH_TASK, "/F"], capture_output=True,
+                                  creationflags=flags, timeout=20)
+            log.info("Removed the old '%s' scheduled task (the app refreshes the library itself now): %s",
+                     LEGACY_REFRESH_TASK, "ok" if gone.returncode == 0 else gone.stderr.decode(errors="replace"))
+    except Exception:
+        log.warning("Couldn't check for the old '%s' scheduled task", LEGACY_REFRESH_TASK, exc_info=True)
+
+
 LIBRARY_PROGRESS = re.compile(r"\[\s*(\d+)%\]\s+(\d+)/(\d+)")
 
 
@@ -1332,6 +1389,7 @@ class LibraryRefresh:
         self.progress = None    # (done, total)
         self.summary = ""
         self.stopped = False
+        self.automatic = False   # started by the weekly schedule, not from the menu
 
     @property
     def running(self):
@@ -2851,8 +2909,17 @@ def main():
             notify("Stopping the card library refresh - what's downloaded so far is kept.")
         elif name == "library_done":
             _, code, summary = action
+            if code == 0 and not state["library"].stopped:
+                host_state = load_host_state()
+                host_state["library_refresh_ok"] = time.time()
+                save_host_state(host_state)
             if state["library"].stopped:
                 pass
+            elif code == 0 and getattr(state["library"], "automatic", False):
+                # Weekly run: only worth a notification if it brought new cards.
+                new = re.match(r"(\d+) downloaded", summary or "")
+                if new and int(new.group(1)) > 0:
+                    notify(f"{int(new.group(1)):,} new card(s) added to your library.")
             elif code == 0:
                 notify(f"Card library refresh finished: {summary or 'done'}.")
             else:
@@ -3017,11 +3084,15 @@ def main():
             repin()
             repin_followups("the desktop came back")
 
-    def start_library_refresh():
+    def start_library_refresh(automatic=False):
         from tkinter import messagebox
 
         cfg_now = state["cfg"]
-        if library_mode(cfg_now) == "stream" and not messagebox.askyesno(
+        if state.get("library") and state["library"].running:
+            return
+        if automatic and library_mode(cfg_now) == "stream":
+            return      # never download the full library unasked
+        if not automatic and library_mode(cfg_now) == "stream" and not messagebox.askyesno(
                 "Download the full card library?",
                 "You're streaming cards right now. Refreshing downloads the full card library instead: every "
                 "card art Scryfall has, about 7 GB, which takes a few hours the first time.\n\n"
@@ -3038,8 +3109,33 @@ def main():
                             "default location", custom)
         state["library"] = LibraryRefresh(lambda code, summary: UI_ACTIONS.put(("library_done", code, summary)),
                                           env=env)
-        if state["library"].start():
+        state["library"].automatic = automatic
+        host_state = load_host_state()
+        host_state["library_refresh_attempt"] = time.time()
+        save_host_state(host_state)
+        if state["library"].start() and not automatic:
             notify("Refreshing the card library in the background - progress is under Tools in this menu.")
+
+    def check_library_refresh():
+        """Hourly: start the automatic refresh when it's due."""
+        cfg_now = state["cfg"]
+        if library_mode(cfg_now) == "stream":
+            return
+        host_state = load_host_state()
+        if "library_refresh_ok" not in host_state:
+            # First run of a version that does this itself: an existing
+            # library counts as fresh (no multi-hour download straight after
+            # updating); an empty one is due now.
+            host_state["library_refresh_ok"] = time.time() if rotator.library.files else None
+            save_host_state(host_state)
+        try:
+            days = float(cfg_now.get("library_refresh_days", 7))
+        except (TypeError, ValueError):
+            days = 7
+        if library_refresh_due(time.time(), days, host_state.get("library_refresh_ok"),
+                               host_state.get("library_refresh_attempt")):
+            log.info("Library refresh is due (every %s days) - starting it", days)
+            start_library_refresh(automatic=True)
 
     def apply_appearance(values):
         try:
@@ -3128,6 +3224,18 @@ def main():
                         exc_info=True)
 
     threading.Thread(target=prewarm_overlay_assets, daemon=True, name="prewarm").start()
+    threading.Thread(target=remove_legacy_refresh_task, daemon=True, name="legacy_task").start()
+
+    def library_refresh_tick():
+        if stopping["done"]:
+            return
+        try:
+            check_library_refresh()
+        except Exception:
+            log.exception("Library refresh check failed")
+        root.after(3600 * 1000, library_refresh_tick)
+
+    root.after(5 * 60 * 1000, library_refresh_tick)   # first check 5 minutes after start, then hourly
     heartbeat()
     rgb_worker.set_enabled(cfg.get("rgb_override_enabled", False))  # first push comes with the first card
     root.after(300, lambda: pin_state.update(host=pin_all(windows, cfg.get("pin_strategy", "auto"))))

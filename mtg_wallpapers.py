@@ -1435,18 +1435,7 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             # Future Sight shows the mana cost down its own lane, never in a corner.
             future = frames.resolve_style(s["frame"], info) == "future"
             img = frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"], s["mana_cost"])
-            # The text goes on the art, as on a card: over the frame's bars
-            # (pale for white, gold and land frames, under the legendary
-            # crown) it can be hard to read.
-            W, H = size
-            scale = min(W / art.width, H / art.height)
-            aw, ah = round(art.width * scale), round(art.height * scale)
-            box = ((W - aw) // 2, (H - ah) // 2, (W - aw) // 2 + aw, (H - ah) // 2 + ah)
-            box_insets = (max(0, insets[0] - box[0]), max(0, insets[1] - box[1]),
-                          max(0, insets[2] - (W - box[2])), max(0, insets[3] - (H - box[3])))
-            region = draw_overlay(img.crop(box), info, {**s, "mana_cost": False} if future else s, box_insets)
-            img.paste(region, box[:2])
-            return img
+            return draw_overlay(img, info, {**s, "mana_cost": False} if future else s, insets)
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])

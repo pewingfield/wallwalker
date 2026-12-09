@@ -140,11 +140,6 @@ def frame_variant(info):
     return ""
 
 
-def is_legendary(info):
-    """Cards printed with the legendary crown (2015 frame on)."""
-    return "legendary" in ((info or {}).get("frame_effects") or [])
-
-
 HYBRID = re.compile(r"\{[WUBRG]/[WUBRG]\}")
 
 
@@ -439,48 +434,6 @@ def _apply_variant(img, variant, base, seed):
         img = _shade(img, glow, (250, 246, 232), 0.75)
         return _shade(img, ImageChops.multiply(rays, glow), (255, 255, 255), 0.6)
     return img
-
-
-def draw_crown(canvas, box, base, light):
-    """The legendary crown: an ornate band capping a bar (box: x0, y0, x1,
-    y1, the band's area). Drawn in a pale tint of the frame color with a
-    dark outline and a metallic edge, its lower edge an arch with a point
-    in the middle, like the crown over a legendary card's title."""
-    x0, y0, x1, y1 = box
-    w, h = x1 - x0, y1 - y0
-    if w < 8 or h < 8:
-        return canvas
-    fill = tuple((a + b) // 2 for a, b in zip(base, light))
-    edge = tuple(int(c * 0.35) for c in base)
-    metal = (236, 222, 170)
-    # Lower outline: from each edge, a scalloped curve down to the point.
-    n = 24
-    half = []
-    for i in range(n + 1):
-        t = i / n
-        half.append((t, 0.62 + 0.38 * t * t - 0.12 * math.sin(math.pi * t)))
-    right = [(x1 - t * w / 2, y0 + h * v) for t, v in half]
-    left = [(x0 + t * w / 2, y0 + h * v) for t, v in reversed(half)]
-    pts = [(x0, y0), (x1, y0)] + right + left[1:]
-    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    shadow = [(x, y + max(2, h // 18)) for x, y in pts]
-    d.polygon(shadow, fill=(0, 0, 0, 110))
-    layer = layer.filter(ImageFilter.GaussianBlur(max(1, h // 24)))
-    d = ImageDraw.Draw(layer)
-    d.polygon(pts, fill=fill + (255,))
-    lw = max(2, w // 40)
-    d.line(pts[2:], fill=metal + (255,), width=lw + 2)
-    d.line(pts[2:], fill=edge + (255,), width=max(1, lw // 2))
-    # Filigree: a jewel at the point and two curling strokes.
-    cx, cy, r = x0 + w / 2, y0 + h * 0.5, max(3, min(w, h) // 9)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=metal + (255,), outline=edge + (255,), width=max(1, lw // 2))
-    for sgn in (-1, 1):
-        arc = (cx + sgn * w * 0.08 - w * 0.17, y0 + h * 0.2, cx + sgn * w * 0.08 + w * 0.17, y0 + h * 0.72)
-        d.arc(arc, 200 if sgn < 0 else -20, 340 if sgn < 0 else 160, fill=edge + (200,), width=max(1, lw // 2))
-    out = canvas.convert("RGBA")
-    out.alpha_composite(layer)
-    return out.convert("RGB")
 
 
 # --- drawing helpers ----------------------------------------------------
@@ -953,18 +906,7 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
     accent_color = _accent(style, accent) if accent else None
     canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim,
                         accent_color)
-    border_w = screen_border(canvas, info, sides=ax > 0, ends=ay > 0)
-    if is_legendary(info) and style != "future":
-        # The crown caps each bar (the top bar, on a portrait screen).
-        if ax > 0:
-            ch = min(H // 4, round(ax * 0.55))
-            canvas = draw_crown(canvas, (border_w, border_w, ax - 1, border_w + ch), *PALETTES[style][first])
-            canvas = draw_crown(canvas, (W - ax + 1, border_w, W - border_w, border_w + ch),
-                                *PALETTES[style][second])
-        elif ay > 0:
-            ch = round(ay * 0.8)
-            cw = min(W // 2, ch * 3)
-            canvas = draw_crown(canvas, ((W - cw) // 2, 0, (W + cw) // 2, ch), *PALETTES[style][first])
+    screen_border(canvas, info, sides=ax > 0, ends=ay > 0)
     if style == "future":
         canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas

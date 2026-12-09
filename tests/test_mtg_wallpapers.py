@@ -413,7 +413,6 @@ def test_frame_variants_from_frame_effects():
     assert frames.frame_variant({"frame_effects": ["snow"]}) == "snow"
     assert frames.frame_variant({"frame_effects": ["colorshifted"]}) == "colorshifted"
     assert frames.frame_variant({"frame_effects": ["showcase"]}) == ""
-    assert frames.is_legendary({"frame_effects": ["legendary"]}) and not frames.is_legendary({})
 
 
 def test_vehicles_and_devoid_frame_kinds():
@@ -426,7 +425,7 @@ def test_vehicles_and_devoid_frame_kinds():
     assert all("vehicle" in p for p in frames.PALETTES.values())
 
 
-@pytest.mark.parametrize("effects", [["legendary"], ["enchantment"], ["snow"], ["devoid"],
+@pytest.mark.parametrize("effects", [["enchantment"], ["snow"], ["devoid"],
                                      ["colorshifted"], ["miracle"]])
 @pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
 def test_variant_side_borders_render(effects, size):
@@ -473,19 +472,6 @@ def test_progress_survives_a_closed_stdout(monkeypatch):
 
     monkeypatch.setattr("sys.stdout", Gone())
     mtg_wallpapers.progress("\r[ 50%]", end="")   # must not raise
-
-
-def test_side_border_caption_sits_on_the_art():
-    art = Image.new("RGB", (626, 457), (40, 40, 40))
-    info = {"name": "Tocasia, Dig Site Mentor", "artist": "Lie Setiawan", "colors": ["W"], "type_line": "Legendary Creature",
-            "frame": "2015", "frame_effects": ["legendary"], "border_color": "black"}
-    style = {"frame": "card", "caption_corner": "top-right", "mana_cost": False, "set_symbol": False}
-    with_text = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, style)
-    without = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {**style, "name": False, "artist": False})
-    bar = 1920 - round(626 * 1080 / 457)
-    right_bar = (1920 - bar // 2, 0, 1920, 1080)
-    assert with_text.crop(right_bar).tobytes() == without.crop(right_bar).tobytes()   # nothing on the frame
-    assert with_text.tobytes() != without.tobytes()
 
 
 @pytest.mark.parametrize("type_line", ["Legendary Planeswalker — Ajani", "Enchantment — Saga",

@@ -1820,9 +1820,15 @@ def find_desktop_host(attempts=10, delay_seconds=0.3):
         if found:
             return found[0], "classic"
 
-        worker = user32.FindWindowExW(progman, None, "WorkerW", None)
-        if worker:
-            return worker, "24h2"
+        # While Explorer rebuilds its desktop there can be more than one;
+        # the visible one is the one it shows.
+        workers, w = [], user32.FindWindowExW(progman, None, "WorkerW", None)
+        while w and len(workers) < 8:
+            workers.append(w)
+            w = user32.FindWindowExW(progman, w, "WorkerW", None)
+        if workers:
+            visible = [w for w in workers if user32.IsWindowVisible(w)]
+            return (visible or workers)[0], "24h2"
         time.sleep(delay_seconds)
     return None, None
 
@@ -1921,8 +1927,26 @@ def is_pinned(win):
 
 
 def desktop_host_available():
-    """Quick check, no waiting: has Explorer's wallpaper layer appeared?"""
-    return find_desktop_host(attempts=1, delay_seconds=0)[0] is not None
+    """Quick check, no waiting: Explorer's wallpaper layer, or None."""
+    return find_desktop_host(attempts=1, delay_seconds=0)[0]
+
+
+class HostSettle:
+    """Explorer creates its wallpaper layer before it has finished setting
+    it up; windows pinned into it then were drawn over (blank monitors
+    after restarting Explorer). Ready only once the same layer is seen on
+    `needed` checks in a row."""
+
+    def __init__(self, needed=2):
+        self.needed, self.last, self.count = needed, None, 0
+
+    def ready(self, host):
+        if not host:
+            self.last, self.count = None, 0
+            return False
+        self.count = self.count + 1 if host == self.last else 1
+        self.last = host
+        return self.count >= self.needed
 
 
 def pin_all(windows, strategy="auto", attempts=10):
@@ -2792,6 +2816,15 @@ def main():
             shutdown()
 
     pin_state = {"host": True}
+    host_settle = HostSettle()
+
+    def repin_followups(reason):
+        # Explorer keeps rearranging its desktop for a while after it
+        # starts; pin again a little later (harmless if nothing changed,
+        # and the log shows what the desktop looked like each time).
+        for delay in (10, 30):
+            root.after(delay * 1000, lambda d=delay: (not stopping["done"]) and (
+                log.info("Re-pinning %ss after %s", d, reason), repin()))
     layout_watcher = LayoutWatcher(monitors)
 
     def repin(attempts=3):
@@ -2864,14 +2897,18 @@ def main():
         dead, unpinned = pin_health(windows, is_pinned)
         if dead:
             log.warning("%d wallpaper window(s) were destroyed (Explorer restarted?) - recreating", len(dead))
+            host_settle.ready(None)
             rebuild_windows(list_monitors(), "windows lost")
+            repin_followups("recreating windows")
         elif unpinned:
             log.warning("%d wallpaper window(s) came loose from the desktop (Explorer restarted?) - re-pinning",
                         len(unpinned))
             repin()
-        elif not pin_state["host"] and desktop_host_available():
+            repin_followups("re-pinning")
+        elif not pin_state["host"] and host_settle.ready(desktop_host_available()):
             log.info("Desktop wallpaper layer is available now - pinning")
             repin()
+            repin_followups("the desktop came back")
 
     def start_library_refresh():
         from tkinter import messagebox

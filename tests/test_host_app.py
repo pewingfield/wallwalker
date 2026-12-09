@@ -1284,3 +1284,12 @@ def test_library_refresh_stop(tmp_path):
     assert lib.running
     lib.stop()
     assert finished.wait(10) and lib.stopped and not lib.running
+
+
+def test_host_settle_needs_the_same_layer_twice():
+    settle = host_app.HostSettle()
+    assert not settle.ready(None)
+    assert not settle.ready(0x10)      # first sighting
+    assert not settle.ready(0x20)      # Explorer replaced it: start over
+    assert settle.ready(0x20)          # same layer twice in a row
+    assert not settle.ready(None) and not settle.ready(0x20)   # gone again resets

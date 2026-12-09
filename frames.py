@@ -761,23 +761,49 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
     accent_color = _accent(style, accent) if accent else None
     canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim,
                         accent_color)
+    border_w = screen_border(canvas, info, sides=ax > 0, ends=ay > 0)
     if accent_color:
         # The colored band that runs around a colored artifact's frame edge,
-        # at the outer edges of the bars (the screen's edges).
+        # at the outer edges of the bars (inside the card's border, if any).
         band = max(4, min(W, H) // 90)
         d = ImageDraw.Draw(canvas)
         dark = tuple(int(c * 0.45) for c in accent_color)
+        o = border_w
         if ax > 0:
-            for x0 in (0, W - band):
+            for x0 in (o, W - o - band):
                 d.rectangle((x0, 0, x0 + band - 1, H), fill=accent_color)
-            d.line((band, 0, band, H), fill=dark, width=max(1, band // 6))
-            d.line((W - band - 1, 0, W - band - 1, H), fill=dark, width=max(1, band // 6))
+            d.line((o + band, 0, o + band, H), fill=dark, width=max(1, band // 6))
+            d.line((W - o - band - 1, 0, W - o - band - 1, H), fill=dark, width=max(1, band // 6))
         if ay > 0:
-            for y0 in (0, H - band):
+            for y0 in (o, H - o - band):
                 d.rectangle((0, y0, W, y0 + band - 1), fill=accent_color)
     if style == "future":
         canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas
+
+
+def screen_border(canvas, info, sides=True, ends=False):
+    """The card's printed border (white, silver, gold) as a band along the
+    screen's outer edges - left and right (sides) and/or top and bottom
+    (ends). Black borders and borderless cards draw nothing (a black band
+    at the screen edge would just look like letterboxing). Returns the
+    band's width (0 if none)."""
+    color = BORDER_COLORS.get((info or {}).get("border_color") or "black")
+    if not color or (info or {}).get("border_color", "black") == "black":
+        return 0
+    W, H = canvas.size
+    band = max(6, min(W, H) // 55)
+    d = ImageDraw.Draw(canvas)
+    inner = tuple(int(c * 0.55) for c in color)
+    if sides:
+        d.rectangle((0, 0, band - 1, H), fill=color)
+        d.rectangle((W - band, 0, W, H), fill=color)
+        d.line((band, 0, band, H), fill=inner, width=max(1, band // 8))
+        d.line((W - band - 1, 0, W - band - 1, H), fill=inner, width=max(1, band // 8))
+    if ends:
+        d.rectangle((0, 0, W, band - 1), fill=color)
+        d.rectangle((0, H - band, W, H), fill=color)
+    return band
 
 
 def background_for(info, style, size, split_colors=False):

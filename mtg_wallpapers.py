@@ -1413,7 +1413,9 @@ def compose_multi(cards, size, style=None, insets=(0, 0, 0, 0)):
         if frame_style:
             canvas, rim = frames.background_for(main_info, s["frame"], size, s["split_colors"])
             framed = True
-    if not framed:
+    if framed:
+        frames.screen_border(canvas, main_info)
+    else:
         canvas = render_to_canvas(main_art, size, s["background"], with_art=False)
     future_main = False
     for i, ((art, info), box) in enumerate(zip(cards, boxes)):

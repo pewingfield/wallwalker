@@ -337,3 +337,12 @@ def test_set_symbol_rarity_gradient(monkeypatch):
     assert any(r > 200 and g > 170 and b < 160 for r, g, b in colors(rare))       # gold
     assert any(max(p) < 60 for p in colors(common))                             # black body...
     assert any(min(p) > 220 for p in colors(common))                            # ...with a white edge
+
+
+@pytest.mark.parametrize("border,expect", [("white", True), ("silver", True), ("black", False), ("borderless", False)])
+def test_printed_border_at_the_screen_edges(border, expect):
+    art = Image.new("RGB", (626, 457), (128, 128, 128))
+    info = {"name": "", "colors": ["R"], "type_line": "Creature", "border_color": border}
+    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "retro", "frame_layout": "sides"})
+    edge = out.getpixel((2, 540))
+    assert (min(edge) > 150 and max(edge) - min(edge) < 30) == expect     # a light, neutral band

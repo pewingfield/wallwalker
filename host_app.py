@@ -2816,7 +2816,7 @@ def main():
             shutdown()
 
     pin_state = {"host": True}
-    host_settle = HostSettle()
+    host_settle = HostSettle(needed=3)
 
     def repin_followups(reason):
         # Explorer keeps rearranging its desktop for a while after it
@@ -2851,7 +2851,7 @@ def main():
                 kept[j].retarget(j, m)
                 new_windows.append(kept[j])
             else:
-                new_windows.append(MonitorWindow(root, j, m, state["cfg"], rgb_worker, hidden=True))
+                new_windows.append(MonitorWindow(root, j, m, state["cfg"], rgb_worker))
         windows[:] = new_windows
         fresh = rotator.set_windows(windows)
         scryfall_held.intersection_update(windows)
@@ -2894,12 +2894,22 @@ def main():
                 w.monitor = {**w.monitor, "work": new_work}
                 if state["cfg"].get("overlay_avoid_taskbar", True):
                     w.refresh()
+        if pin_state.get("explorer_restarted"):
+            # Waiting for Explorer's desktop to settle before restarting.
+            if host_settle.ready(desktop_host_available()):
+                log.info("Explorer's desktop is back - restarting to re-attach the wallpapers")
+                UI_ACTIONS.put(("restart", "Explorer restarted"))
+            return
         dead, unpinned = pin_health(windows, is_pinned)
         if dead:
-            log.warning("%d wallpaper window(s) were destroyed (Explorer restarted?) - recreating", len(dead))
+            # Recreating the windows in this process and pinning them into
+            # the new desktop put them in the right place but left the
+            # monitors blank (twice, on Windows 11 24H2), while a fresh
+            # start always works - so restart once Explorer has settled.
+            log.warning("%d wallpaper window(s) were destroyed (Explorer restarted?) - will restart once its "
+                        "desktop is back", len(dead))
+            pin_state["explorer_restarted"] = True
             host_settle.ready(None)
-            rebuild_windows(list_monitors(), "windows lost")
-            repin_followups("recreating windows")
         elif unpinned:
             log.warning("%d wallpaper window(s) came loose from the desktop (Explorer restarted?) - re-pinning",
                         len(unpinned))

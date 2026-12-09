@@ -219,3 +219,34 @@ def test_white_frames_have_visible_texture(style):
     frames.frame_texture.cache_clear()
     tex = frames.frame_texture((300, 600), "W", style, 7)
     assert max(ImageStat.Stat(tex.convert("L")).stddev) > 6     # not a flat white bar
+
+
+def test_split_kinds_use_pair_order():
+    import frames
+    assert frames.split_kinds({"colors": ["G", "R"]}) == ("R", "G")
+    assert frames.split_kinds({"colors": ["W", "G"]}) == ("G", "W")
+    assert frames.split_kinds({"colors": ["U"]}) is None
+    assert frames.split_kinds({"colors": ["W", "U", "B"]}) is None
+
+
+def test_split_side_borders_one_color_per_bar(monkeypatch):
+    art = Image.new("RGB", (626, 457), (128, 128, 128))
+    info = {"name": "", "colors": ["G", "R"], "type_line": "Creature"}
+    style = {"frame": "modern", "frame_layout": "sides"}
+    split = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {**style, "split_colors": True})
+    left, right = split.crop((0, 0, 40, 1080)).resize((1, 1)).getpixel((0, 0)), \
+        split.crop((1880, 0, 1920, 1080)).resize((1, 1)).getpixel((0, 0))
+    assert left[0] > left[1] and right[1] > right[0]          # red on the left, green on the right
+    gold = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, style)
+    g = gold.crop((0, 0, 40, 1080)).resize((1, 1)).getpixel((0, 0))
+    assert g[0] > g[2] + 60 and g[1] > g[2] + 40               # gold without the option
+
+
+@pytest.mark.parametrize("kind", ["W", "U", "B", "R", "G", "gold", "artifact", "land"])
+def test_modern_frames_have_fine_detail(kind):
+    import frames
+    from PIL import ImageFilter, ImageStat
+    frames.frame_texture.cache_clear()
+    tex = frames.frame_texture((300, 800), kind, "modern", 7).convert("L")
+    edges = tex.filter(ImageFilter.FIND_EDGES)
+    assert ImageStat.Stat(edges).mean[0] > 2.5                 # more than a soft blur

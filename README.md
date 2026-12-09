@@ -187,6 +187,7 @@ the log says which line and the defaults are used.
 | `overlay_scale` | `1.0` | Size of the text and symbols |
 | `overlay_margin` | `1.0` | Distance from the screen edge |
 | `overlay_frame` | `"none"` | Card-style frame: `"card"` (each card's own era), `"modern"`, `"m2003"`, `"retro"`, `"classic"` |
+| `overlay_split_colors` | `false` | Side borders: a two-color card gets one color per side (in pair order, e.g. red left, green right) instead of gold |
 | `overlay_frame_layout` | `"sides"` | `"sides"`: the frame fills the bars beside the art; `"card"`: the art inside the top half of a card |
 | `overlay_background` | `"blur"` | Around the art: `"blur"`, `"color"` (its average color) or `"black"` |
 | `overlay_avoid_taskbar` | `true` | Keep the text clear of the taskbar |

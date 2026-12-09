@@ -115,6 +115,7 @@ DEFAULTS = {
     "overlay_background": "blur",  # around the art: blur | color | black
     "overlay_frame": "none",     # none | card (its own era) | modern | m2003 | retro | classic
     "overlay_frame_layout": "sides",  # sides: frame fills the bars beside the art | card: a card's top half
+    "overlay_split_colors": False,  # sides layout: two-color cards get one color per bar instead of gold
     "overlay_avoid_taskbar": True,
 }
 
@@ -2297,6 +2298,10 @@ class AppearanceWindow:
 
         slider("overlay_scale", "Size", 50, 200)
         slider("overlay_margin", "Distance from edge", 0, 300)
+        self.vars["overlay_split_colors"] = tk.BooleanVar()
+        ttk.Checkbutton(controls, text="Two-color cards: one color per side", variable=self.vars["overlay_split_colors"],
+                        command=self._changed).grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        row += 1
         self.vars["overlay_avoid_taskbar"] = tk.BooleanVar()
         ttk.Checkbutton(controls, text="Keep clear of the taskbar", variable=self.vars["overlay_avoid_taskbar"],
                         command=self._changed).grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))

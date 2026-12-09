@@ -137,6 +137,7 @@ def frame_texture(size, kind, style, seed=0):
         lo = tuple(max(0, int(c * 0.80)) for c in base)
         hi = tuple(min(255, int(c * 1.06 + 10)) for c in base)
         surface = Image.composite(Image.new("RGB", size, hi), Image.new("RGB", size, lo), mask)
+        surface = _apply_motif(surface, kind, base, seed)
         grain = Image.effect_noise(size, 40).convert("RGB")
         return ImageChops.blend(surface, ImageChops.multiply(surface, grain.point(lambda v: 200 + v // 5)), 0.5)
     coarse = _noise(size, 14, seed)
@@ -162,6 +163,72 @@ def frame_texture(size, kind, style, seed=0):
     span = max(1, hi - lo)
     mask = mask.point(lambda v: max(0, min(255, (v - lo) * 255 // span)))
     return Image.composite(Image.new("RGB", size, light), Image.new("RGB", size, base), mask)
+
+
+# Fine detail per frame color, layered over the mottle for the modern eras
+# (the real frames' surfaces: red crackle, blue ripples, green grain, ...).
+
+def _ridges(n, sharpness=6):
+    """Thin lines where noise crosses its midpoint - veins, cracks, crests."""
+    return n.point(lambda v: max(0, 255 - abs(v - 128) * sharpness))
+
+
+def _rough(size, cells, seed):
+    """Noise with a finer octave mixed in, so ridges come out jagged
+    (cracks, veins) instead of smooth noodles."""
+    return ImageChops.blend(_noise(size, cells, seed), _noise(size, cells * 4, seed + 50), 0.3)
+
+
+def _streaks(size, horizontal=True, sigma=60):
+    w, h = size
+    small = Image.effect_noise((max(2, w // 48), h) if horizontal else (w, max(2, h // 48)), sigma)
+    return small.resize(size, Image.BICUBIC)
+
+
+def _speckle(size, density=0.985):
+    cut = int(255 * density)
+    return Image.effect_noise(size, 64).point(lambda v: 255 if v > cut else 0).filter(ImageFilter.GaussianBlur(0.6))
+
+
+def _shade(img, mask, color, strength):
+    """Blend color into img where mask is bright."""
+    m = mask.point(lambda v: int(v * strength))
+    return Image.composite(Image.new("RGB", img.size, color), img, m)
+
+
+def _apply_motif(img, kind, base, seed):
+    size = img.size
+    dark = tuple(int(c * 0.45) for c in base)
+    light = tuple(min(255, int(c * 1.25 + 30)) for c in base)
+    if kind == "R":   # cracked, lava-like
+        cracks = ImageChops.lighter(_ridges(_rough(size, 14, seed + 3), 14), _ridges(_rough(size, 36, seed + 4), 16))
+        img = _shade(img, cracks.filter(ImageFilter.GaussianBlur(3)), dark, 0.25)   # glow around the cracks
+        img = _shade(img, cracks, dark, 0.6)
+        img = _shade(img, _speckle(size), light, 0.5)
+    elif kind == "U":  # water ripples
+        crests = _ridges(_noise((size[0], max(2, size[1] // 3)), 10, seed + 3).resize(size, Image.BICUBIC), 5)
+        img = _shade(img, crests.filter(ImageFilter.GaussianBlur(1.2)), light, 0.35)
+        img = _shade(img, _ridges(_rough(size, 30, seed + 4), 12), dark, 0.2)
+    elif kind == "G":  # woody grain
+        img = _shade(img, _ridges(_streaks(size, horizontal=False, sigma=70), 4), dark, 0.35)
+        img = _shade(img, _ridges(_rough(size, 24, seed + 3), 12), light, 0.2)
+    elif kind == "B":  # smoke and faint cracks
+        img = _shade(img, _noise(size, 10, seed + 3).point(lambda v: max(0, v - 120) * 2), (0, 0, 0), 0.45)
+        img = _shade(img, _ridges(_rough(size, 28, seed + 4), 14), (120, 116, 112), 0.35)
+    elif kind == "W":  # parchment fibers
+        img = _shade(img, _ridges(_streaks(size, sigma=50), 5), dark, 0.18)
+        img = _shade(img, _speckle(size, 0.99), dark, 0.3)
+    elif kind == "gold":  # metallic sparkle
+        img = _shade(img, _ridges(_rough(size, 20, seed + 3), 10), light, 0.4)
+        img = _shade(img, _speckle(size, 0.975), (255, 248, 214), 0.7)
+    elif kind == "artifact":  # brushed metal
+        img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, v - 128) * 2), light, 0.35)
+        img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, 128 - v) * 2), dark, 0.25)
+    elif kind == "land":  # earth and stone
+        img = _shade(img, _ridges(_rough(size, 30, seed + 3), 14), dark, 0.3)
+        img = _shade(img, _speckle(size, 0.96), dark, 0.45)
+        img = _shade(img, _speckle(size, 0.98), light, 0.3)
+    return img
 
 
 # --- drawing helpers ----------------------------------------------------
@@ -359,11 +426,26 @@ def draw_framed(canvas, art, info, style, show, area):
     return canvas
 
 
-def draw_side_borders(art, info, style, size):
+# How two-color pairs are conventionally written (RG, not GR): the first
+# color goes on the left (or top) bar, the second on the right (or bottom).
+PAIR_ORDER = ["WU", "UB", "BR", "RG", "GW", "WB", "UR", "BG", "RW", "GU"]
+
+
+def split_kinds(info):
+    """(first, second) colors for a two-color card, else None."""
+    colors = sorted({c for c in (info.get("colors") or []) if c in "WUBRG"})
+    if len(colors) != 2:
+        return None
+    pair = next(p for p in PAIR_ORDER if set(p) == set(colors))
+    return pair[0], pair[1]
+
+
+def draw_side_borders(art, info, style, size, split_colors=False):
     """The art as large as the screen allows, with the empty bars beside it
     (or above and below it, on a portrait screen) filled with the card's
     frame in the given era's style - the colored border of the card, run
-    out to the edges of the monitor. Returns an RGB image of size."""
+    out to the edges of the monitor. split_colors: a two-color card gets
+    one color per bar instead of gold. Returns an RGB image of size."""
     style = resolve_style(style, info)
     art = art.convert("RGB")
     W, H = size
@@ -371,19 +453,20 @@ def draw_side_borders(art, info, style, size):
     aw, ah = max(1, round(art.width * scale)), max(1, round(art.height * scale))
     ax, ay = (W - aw) // 2, (H - ah) // 2
     kind = frame_kind(info)
+    first, second = (split_colors and split_kinds(info)) or (kind, kind)
     canvas = Image.new("RGB", size)
     if style:
         # Texture only the bars (a full-screen texture would be slow for
         # the marble and heavy to cache): one strip per side, the second
         # mirrored so the two don't look copy-pasted.
         if ax > 0:
-            strip = frame_texture((ax + 1, H), kind, style, 7)
-            canvas.paste(strip, (0, 0))
-            canvas.paste(strip.transpose(Image.FLIP_LEFT_RIGHT), (W - ax - 1, 0))
+            canvas.paste(frame_texture((ax + 1, H), first, style, 7), (0, 0))
+            canvas.paste(frame_texture((ax + 1, H), second, style, 7).transpose(Image.FLIP_LEFT_RIGHT),
+                         (W - ax - 1, 0))
         if ay > 0:
-            strip = frame_texture((W, ay + 1), kind, style, 7)
-            canvas.paste(strip, (0, 0))
-            canvas.paste(strip.transpose(Image.FLIP_TOP_BOTTOM), (0, H - ay - 1))
+            canvas.paste(frame_texture((W, ay + 1), first, style, 7), (0, 0))
+            canvas.paste(frame_texture((W, ay + 1), second, style, 7).transpose(Image.FLIP_TOP_BOTTOM),
+                         (0, H - ay - 1))
     canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
     if style is None or (aw >= W and ah >= H):
         return canvas
@@ -400,7 +483,7 @@ def draw_side_borders(art, info, style, size):
     if style in ("modern", "m2003"):
         # The darker rim those frames have around the art window.
         rim = edge * 7
-        base = PALETTES[style][kind][0]
+        base = tuple((a + b) // 2 for a, b in zip(PALETTES[style][first][0], PALETTES[style][second][0]))
         trim = tuple(int(c * 0.62) for c in base) + (150,)
         ImageDraw.Draw(canvas, "RGBA").rectangle((box[0] - rim, box[1] - rim, box[2] + rim, box[3] + rim),
                                                  outline=trim, width=rim - edge)

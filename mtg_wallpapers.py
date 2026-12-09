@@ -1101,6 +1101,7 @@ OVERLAY_DEFAULTS = {
     "background": "blur",            # around the art: "blur", "color" or "black"
     "frame": "none",                 # card-style frame: see frames.FRAME_STYLES
     "frame_layout": "sides",         # "sides": frame fills the bars beside the art; "card": a card's top half
+    "split_colors": False,           # sides layout: two-color cards get one color per bar instead of gold
 }
 OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
 
@@ -1169,6 +1170,7 @@ def overlay_style(style):
         s["frame"] = "none"
     if s["frame_layout"] not in ("sides", "card"):
         s["frame_layout"] = "sides"
+    s["split_colors"] = bool(s["split_colors"])
     for corner in ("caption_corner", "mana_corner"):
         if s[corner] not in OVERLAY_CORNERS:
             s[corner] = OVERLAY_DEFAULTS[corner]
@@ -1293,7 +1295,8 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
         import frames
 
         if frames.resolve_style(s["frame"], info) and s["frame_layout"] == "sides":
-            return draw_overlay(frames.draw_side_borders(art, info, s["frame"], size), info, s, insets)
+            return draw_overlay(frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"]),
+                                info, s, insets)
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])

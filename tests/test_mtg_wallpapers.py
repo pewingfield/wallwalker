@@ -485,3 +485,12 @@ def test_special_card_types_get_the_plain_frame(type_line):
     art = Image.new("RGB", (626, 457), (90, 90, 90))
     plain = frames.draw_side_borders(art, {**info, "type_line": "Creature"}, "modern", (1920, 1080))
     assert frames.draw_side_borders(art, info, "modern", (1920, 1080)).tobytes() == plain.tobytes()
+
+
+def test_caption_has_a_dark_halo_on_pale_backgrounds():
+    img = Image.new("RGB", (1920, 1080), (235, 235, 230))
+    out = mtg_wallpapers.draw_overlay(img, {"name": "Aron, Benalia's Ruin", "artist": "Mark Winters"},
+                                      {"caption_corner": "top-right"})
+    region = out.crop((1300, 0, 1920, 160))
+    dark = sum(region.convert("L").histogram()[:140])
+    assert dark > 2000   # a glow around the letters, not just a 1-2px drop shadow

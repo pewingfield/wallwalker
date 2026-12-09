@@ -1365,8 +1365,23 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
             else:
                 y = cursor
                 cursor = y + ih + gap
-            img.paste(tile, (round(x - ink[0]), round(y - ink[1])), tile)
+            ox, oy = round(x - ink[0]), round(y - ink[1])
+            halo, pad = _halo(tile, max(4, name_size // 3))
+            img.paste((0, 0, 0), (ox - pad, oy - pad), halo)
+            img.paste(tile, (ox, oy), tile)
     return img
+
+
+def _halo(tile, radius, strength=0.85):
+    """A soft dark glow following the text's shape (an L mask, padded by
+    radius on each side), so captions stay readable over pale frames and
+    bright art."""
+    pad = radius * 2
+    mask = Image.new("L", (tile.width + 2 * pad, tile.height + 2 * pad), 0)
+    mask.paste(tile.getchannel("A"), (pad, pad))
+    mask = mask.filter(ImageFilter.MaxFilter(2 * (radius // 2) + 1)).filter(ImageFilter.GaussianBlur(radius))
+    peak = max(1, mask.getextrema()[1])
+    return mask.point(lambda v: min(255, int(v * 255 / peak * strength))), pad
 
 
 BACKGROUNDS = ("blur", "color", "black")

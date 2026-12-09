@@ -22,7 +22,7 @@
 #   9. Starts the host
 #
 # Options:
-#   -WallpaperDir <path>   Skip the folder prompt
+#   -WallpaperDir <path>   Full library in this folder (skips the folder prompt)
 #   -Lightweight           Streaming mode: no pre-rendered library (see above)
 #   -Full                  Full library mode (switches back from streaming)
 #   -SkipRender            Never offer to run mtg_wallpapers.py
@@ -239,10 +239,12 @@ $defaultLibrary = Join-Path $(if ($env:MTG_WALLPAPER_DIR) { $env:MTG_WALLPAPER_D
 $quickStart = $freshInstall -and -not $Full -and -not $WallpaperDir -and -not (Test-HasImages $defaultLibrary)
 
 $streaming = $false
-if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $Full)) {
+# Naming a library folder (-WallpaperDir) means a full library, as -Full does.
+if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $Full -and -not $WallpaperDir)) {
     Use-Streaming
     if ($quickStart) {
-        Write-Host "  (Want every card rendered locally instead? Re-run with: install.bat -Full)"
+        Write-Host "  (Want every card rendered locally instead? Re-run with: install.bat -Full,"
+        Write-Host "   or install.bat -WallpaperDir <folder> to use a library you already have)"
     }
 } else {
     Set-Cfg "library_mode" "local"

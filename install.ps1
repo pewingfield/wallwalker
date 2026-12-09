@@ -304,8 +304,21 @@ if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $
             Write-Host "  %MTG_WALLPAPER_DIR%\wallpapers) won't update it. Fine if you manage this folder yourself." -ForegroundColor Yellow
         }
         Set-Cfg "wallpaper_dir" $WallpaperDir
+        # Switching from streaming: its cache (and the fonts kept beside it,
+        # under %LOCALAPPDATA%\MTGWallpapers) is only a cache - remove it
+        # rather than leave it orphaned, where -Uninstall wouldn't find it.
+        $streamRoot = Join-Path $env:LOCALAPPDATA "MTGWallpapers"
+        $oldCache = $cfg.stream_cache_dir
+        if ($oldCache) { $cfg.PSObject.Properties.Remove("stream_cache_dir") }
         Save-Config
         Write-Host "  wallpaper_dir = $WallpaperDir"
+        foreach ($gone in @($oldCache, $(if ($env:MTG_WALLPAPER_DIR -ne $streamRoot) { $streamRoot }))) {
+            if ($gone -and (Test-Path -LiteralPath $gone)) {
+                Stop-RunningHost   # it may have cache files open
+                Remove-Item -LiteralPath $gone -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Host "  Removed the streaming cache at $gone"
+            }
+        }
 
         # --- 4. Render if empty ---
         if ($imageCount -eq 0 -and -not $SkipRender) {

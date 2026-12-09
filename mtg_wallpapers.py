@@ -11,6 +11,7 @@ Configuration is at the top of this file. Default install location is
 C:\\MTGWallpapers\\wallpapers (override with the MTG_WALLPAPER_DIR env var).
 """
 
+import functools
 import gzip
 import hashlib
 import io
@@ -1371,6 +1372,18 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
 BACKGROUNDS = ("blur", "color", "black")
 
 
+@functools.lru_cache(maxsize=4)
+def _dither_noise(size):
+    """Faint grain (around 128) to dither smooth gradients: one 256px
+    tile, repeated."""
+    tile = Image.effect_noise((256, 256), 2.0).convert("RGB")
+    out = Image.new("RGB", size)
+    for y in range(0, size[1], 256):
+        for x in range(0, size[0], 256):
+            out.paste(tile, (x, y))
+    return out
+
+
 def render_to_canvas(art, target_size, fill_style, with_art=True):
     """Art centered on a target_size canvas, the space around it filled:
     "blur" (a stretched, heavily blurred, darkened copy of the art),
@@ -1385,7 +1398,13 @@ def render_to_canvas(art, target_size, fill_style, with_art=True):
         small = small.filter(ImageFilter.GaussianBlur(radius=BLUR_RADIUS / 8))
         if BACKGROUND_BRIGHTNESS != 1.0:
             small = ImageEnhance.Brightness(small).enhance(BACKGROUND_BRIGHTNESS)
-        bg = small.resize(target_size, Image.BICUBIC)
+        # Scaled straight back up, the 1/8-scale pixels show as a faint
+        # grid of lines and the 8-bit steps as bands. Smooth at half scale
+        # first, then add a little noise (dither) to break up the banding.
+        half = small.resize((max(1, canvas_w // 2), max(1, canvas_h // 2)), Image.BICUBIC)
+        half = half.filter(ImageFilter.GaussianBlur(3))
+        bg = half.resize(target_size, Image.BILINEAR)
+        bg = ImageChops.add(bg, _dither_noise(target_size), 1.0, -128)
     elif fill_style == "color":
         avg = art.resize((1, 1), Image.BOX).getpixel((0, 0))
         bg = Image.new("RGB", target_size, tuple(avg[:3]))

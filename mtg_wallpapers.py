@@ -692,12 +692,15 @@ def render_mana_pip(token, size, supersample=4):
         left, right = value
         left_color = MANA_COLORS.get(left, DEFAULT_MANA_COLOR)
         right_color = MANA_COLORS.get(right, DEFAULT_MANA_COLOR)
-        draw.pieslice(bbox, 225, 45, fill=left_color + (255,))
-        draw.pieslice(bbox, 45, 225, fill=right_color + (255,))
+        # As printed: first color top-left, second bottom-right, split along
+        # the bottom-left-to-top-right diagonal. (Pillow's angles run
+        # clockwise from 3 o'clock, so 135..315 is the top-left half.)
+        draw.pieslice(bbox, 135, 315, fill=left_color + (255,))
+        draw.pieslice(bbox, 315, 135, fill=right_color + (255,))
         draw.ellipse(bbox, outline=(20, 20, 20, 255), width=border)
         small_font = _get_mana_font(int(font_size * 0.55))
-        draw_glyph(left, render_size * 0.28, render_size * 0.28, small_font)
-        draw_glyph(right, render_size * 0.68, render_size * 0.68, small_font)
+        draw_glyph(left, render_size * 0.33, render_size * 0.33, small_font)
+        draw_glyph(right, render_size * 0.67, render_size * 0.67, small_font)
 
     result = img.resize((size, size), Image.LANCZOS)
     _MANA_PIP_CACHE[cache_key] = result
@@ -1295,8 +1298,10 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
         import frames
 
         if frames.resolve_style(s["frame"], info) and s["frame_layout"] == "sides":
-            return draw_overlay(frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"]),
-                                info, s, insets)
+            # Future Sight puts the mana cost down its own lane on the left.
+            lane = frames.resolve_style(s["frame"], info) == "future" and frames.future_lane_shown(art.size, size)
+            img = frames.draw_side_borders(art, info, s["frame"], size, s["split_colors"], s["mana_cost"])
+            return draw_overlay(img, info, {**s, "mana_cost": False} if lane else s, insets)
         if frames.resolve_style(s["frame"], info):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])

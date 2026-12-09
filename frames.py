@@ -173,7 +173,7 @@ def frame_texture(size, kind, style, seed=0):
         grain = Image.effect_noise(size, 40).convert("RGB")
         return ImageChops.blend(surface, ImageChops.multiply(surface, grain.point(lambda v: 200 + v // 5)), 0.5)
     if style == "future":
-        return _future_texture(size, base, light, seed)
+        return _apply_motif(_future_texture(size, base, light, seed), kind, base, seed)
     coarse = _noise(size, 14, seed)
     fine = _noise(size, 60, seed + 1)
     if style == "classic":
@@ -204,10 +204,10 @@ def _future_texture(size, base, light, seed):
     and fine etched arcs, instead of a printed-paper texture."""
     w, h = size
     shade = Image.linear_gradient("L").resize(size)            # 0 at the top, 255 at the bottom
-    hi = tuple(min(255, int(c * 0.55 + l * 0.45)) for c, l in zip(base, light))
-    lo = tuple(int(c * 0.72) for c in base)
+    # Vivid and glossy: lighter toward the top, deep toward the bottom.
+    hi = tuple(min(255, int(c * 0.5 + l * 0.5)) for c, l in zip(base, light))
+    lo = tuple(int(c * 0.6) for c in base)
     img = Image.composite(Image.new("RGB", size, lo), Image.new("RGB", size, hi), shade)
-    img = Image.composite(Image.new("RGB", size, base), img, Image.new("L", size, 90))
     # Sheen: a soft diagonal band of light.
     band = Image.new("L", (w * 2 + h, 8))
     ImageDraw.Draw(band).rectangle((w, 0, w + max(8, w // 3), 8), fill=90)
@@ -523,10 +523,12 @@ def art_window(canvas, art, box, style, rim_base):
     y1) and draws the edge where the art meets the frame, as each era drew
     it. rim_base: the frame color the trim around the art is darkened
     from. Returns the new canvas."""
+    if style == "future":
+        return future_window(canvas, art, box, rim_base)
     W, H = canvas.size
     ax, ay, ax1, ay1 = box
     edge = max(2, min(W, H) // 360)
-    radius = round((ay1 - ay) * 0.05) if style == "future" else 0
+    radius = 0
     outer = (ax - 1, ay - 1, ax1, ay1)
     if style == "classic":
         _bevel(canvas, (outer[0] - edge * 3, outer[1] - edge * 3, outer[2] + edge * 3, outer[3] + edge * 3),
@@ -556,13 +558,127 @@ def art_window(canvas, art, box, style, rim_base):
     return framed
 
 
+# --- Future Sight ---------------------------------------------------------
+#
+# The futureshifted frame: the art in a "porthole" whose left side is a big
+# circular arc, everything outlined in bright metallic rails, and the mana
+# cost running down its own lane on the left with a round badge on top.
+
+def _porthole(size, box, grow=0):
+    """Mask of the art window - box with its left side cut by a large arc -
+    grown outward by grow pixels."""
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    radius = h * 0.62
+    cx, cy = x0 + radius, (y0 + y1) / 2
+    shape = Image.new("L", size, 0)
+    d = ImageDraw.Draw(shape)
+    d.ellipse((cx - radius - grow, cy - radius - grow, cx + radius + grow, cy + radius + grow), fill=255)
+    d.rectangle((cx, y0 - grow, x1 + grow, y1 + grow), fill=255)
+    clip = Image.new("L", size, 0)
+    ImageDraw.Draw(clip).rectangle((x0 - grow, y0 - grow, x1 + grow, y1 + grow), fill=255)
+    return ImageChops.multiply(shape, clip)
+
+
+def _metal(base):
+    """The rails' bright metallic color: the frame color pushed toward silver."""
+    return tuple(min(255, int(c * 0.35 + 205)) for c in base)
+
+
+def _rails(canvas, mask_at, edge, base):
+    """Metallic rails around a shape: mask_at(grow) -> L mask of the shape
+    grown outward. Dark line, bright beveled band, dark line, fine light line."""
+    dark = tuple(int(c * 0.3) for c in base)
+    metal = _metal(base)
+    masks = {g: mask_at(g) for g in range(0, edge * 6, edge)}   # each grown shape built once
+    bands = [(0, dark, 230), (1, (255, 255, 255), 235), (2, metal, 255), (3, dark, 220), (4, metal, 150)]
+    for step, color, alpha in bands:
+        ring = ImageChops.subtract(masks[(step + 1) * edge], masks[step * edge])
+        if alpha < 255:
+            ring = ring.point(lambda v: v * alpha // 255)
+        canvas.paste(color, (0, 0), ring)
+    return canvas
+
+
+def future_window(canvas, art, box, base):
+    """The art in Future Sight's porthole window, with its rails."""
+    W, H = canvas.size
+    edge = max(2, min(W, H) // 300)
+    size = canvas.size
+    shade = _porthole(size, box, edge * 6).filter(ImageFilter.GaussianBlur(edge * 5))
+    canvas = canvas.copy()
+    canvas.paste((0, 0, 0), (0, 0), shade.point(lambda v: v * 150 // 255))
+    window = _porthole(size, box)
+    canvas.paste(art, box[:2], window.crop((box[0], box[1], box[0] + art.width, box[1] + art.height)))
+    return _rails(canvas, lambda g: _porthole(size, box, g), edge, base)
+
+
+def _vertical_pips(mana_cost, pip):
+    import re as _re
+
+    pips = [mw.render_mana_cost_row(tok, pip) for tok in _re.findall(r"\{[^}]+\}", mana_cost or "")]
+    pips = [p for p in pips if p]
+    if not pips:
+        return None
+    gap = pip // 4
+    col = Image.new("RGBA", (max(p.width for p in pips), sum(p.height for p in pips) + gap * (len(pips) - 1)))
+    y = 0
+    for p in pips:
+        col.alpha_composite(p, ((col.width - p.width) // 2, y))
+        y += p.height + gap
+    return col
+
+
+def future_lane(canvas, bar_width, info, base, show_mana=True):
+    """The left lane: a metallic-railed channel down the left bar with a
+    round badge at the top and the mana cost running down it."""
+    W, H = canvas.size
+    edge = max(2, min(W, H) // 300)
+    lane_w = min(round(bar_width * 0.5), round(H * 0.085))
+    if lane_w < H * 0.035:
+        return canvas
+    # Work on just the bar (fast), then paste it back.
+    full = canvas
+    canvas = full.crop((0, 0, bar_width, H))
+    cx = round(bar_width * 0.5)
+    x0, x1 = cx - lane_w // 2, cx + lane_w // 2
+    y0, y1 = round(H * 0.05), round(H * 0.95)
+
+    def lane(g):
+        m = Image.new("L", canvas.size, 0)
+        ImageDraw.Draw(m).rounded_rectangle((x0 - g, y0 - g, x1 + g, y1 + g), lane_w // 2 + g, fill=255)
+        return m
+
+    inside = Image.new("RGB", canvas.size, tuple(int(c * 0.55) for c in base))
+    canvas = Image.composite(inside, canvas, lane(0).point(lambda v: v * 120 // 255))
+    canvas = _rails(canvas, lane, edge, base)
+
+    # Badge at the top of the lane.
+    badge = lane_w - edge * 4
+    by = y0 + edge * 2
+
+    def disc(g):
+        m = Image.new("L", canvas.size, 0)
+        ImageDraw.Draw(m).ellipse((cx - badge // 2 - g, by - g, cx + badge // 2 + g, by + badge + g), fill=255)
+        return m
+
+    canvas = Image.composite(Image.new("RGB", canvas.size, _metal(base)), canvas, disc(0).point(lambda v: v // 3))
+    canvas = _rails(canvas, disc, max(1, edge // 2), base)
+    if show_mana:
+        pips = _vertical_pips(info.get("mana_cost"), round(lane_w * 0.72))
+        if pips:
+            canvas.paste(pips, (cx - pips.width // 2, by + badge + edge * 6), pips)
+    full.paste(canvas, (0, 0))
+    return full
+
+
 def rim_color(style, left, right, accent):
     if accent:
         return PALETTES[style][accent][0]
     return tuple((a + b) // 2 for a, b in zip(PALETTES[style][left][0], PALETTES[style][right][0]))
 
 
-def draw_side_borders(art, info, style, size, split_colors=False):
+def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True):
     """The art as large as the screen allows, with the empty bars beside it
     (or above and below it, on a portrait screen) filled with the card's
     frame in the given era's style - the colored border of the card, run
@@ -580,20 +696,35 @@ def draw_side_borders(art, info, style, size, split_colors=False):
         canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
     first, second, accent = frame_kinds(info, style, split_colors)
+    if style == "future":
+        # The porthole leaves frame showing inside the art's box too.
+        canvas, _ = background_for(info, style, size, split_colors)
     # Texture only the bars (a full-screen texture would be slow for the
     # marble and heavy to cache): one strip per side, the second mirrored
     # so the two don't look copy-pasted.
-    if ax > 0:
+    elif ax > 0:
         canvas.paste(frame_texture((ax + 1, H), first, style, 7), (0, 0))
         canvas.paste(frame_texture((ax + 1, H), second, style, 7).transpose(Image.FLIP_LEFT_RIGHT), (W - ax - 1, 0))
-    if ay > 0:
+    if ay > 0 and style != "future":
         canvas.paste(frame_texture((W, ay + 1), first, style, 7), (0, 0))
         canvas.paste(frame_texture((W, ay + 1), second, style, 7).transpose(Image.FLIP_TOP_BOTTOM), (0, H - ay - 1))
     if aw >= W and ah >= H:
         canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
-    return art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style,
-                      rim_color(style, first, second, accent))
+    rim = rim_color(style, first, second, accent)
+    canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim)
+    if style == "future" and ax > 0:
+        canvas = future_lane(canvas, ax, info, PALETTES[style][first][0], show_mana)
+    return canvas
+
+
+def future_lane_shown(art_size, size):
+    """Whether draw_side_borders draws Future Sight's mana lane (it needs
+    bars at the sides wide enough to hold it)."""
+    W, H = size
+    scale = min(W / art_size[0], H / art_size[1])
+    bar = (W - art_size[0] * scale) / 2
+    return min(bar * 0.5, H * 0.085) >= H * 0.035
 
 
 def background_for(info, style, size, split_colors=False):

@@ -275,3 +275,12 @@ def test_future_sight_frame_renders(layout, monkeypatch):
     corner = out.getpixel((5, 5))
     if layout == "sides":
         assert corner[1] > corner[0] and corner[1] > corner[2]       # green frame in the bar
+
+
+def test_hybrid_pip_colors_match_their_glyph_halves():
+    # {G/W}: green top-left, white bottom-right, as printed.
+    pip = mtg_wallpapers.render_mana_pip("g/w", 60).convert("RGB")
+    g, w = mtg_wallpapers.MANA_COLORS["g"], mtg_wallpapers.MANA_COLORS["w"]
+    near = lambda px, c: sum(abs(a - b) for a, b in zip(px, c)) < 60
+    assert near(pip.getpixel((14, 30)), g) or near(pip.getpixel((30, 10)), g)     # left / top edge: green
+    assert near(pip.getpixel((46, 30)), w) or near(pip.getpixel((30, 50)), w)     # right / bottom edge: white

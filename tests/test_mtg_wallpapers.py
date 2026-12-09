@@ -298,3 +298,13 @@ def test_future_sight_mana_goes_around_the_arc_not_in_a_corner(layout, size):
     assert diff is not None                                       # the pips were drawn...
     assert diff[2] < size[0] * 0.6                                # ...on the left, around the arc,
     assert diff[3] < size[1] * 0.75                               # ...and not in the top-right corner
+
+
+def test_colored_artifact_shows_its_color_bands():
+    art = Image.new("RGB", (626, 457), (128, 128, 128))
+    info = {"name": "", "colors": ["U"], "type_line": "Artifact", "frame": "2015"}
+    out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "modern", "frame_layout": "sides"})
+    edge = out.getpixel((3, 540))                      # the band at the screen's outer edge
+    assert edge[2] > edge[0] + 80                      # blue, on the grey artifact frame
+    inner = out.getpixel((60, 540))
+    assert max(inner) - min(inner) < 40                # the bar itself stays artifact grey

@@ -400,6 +400,10 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
         tex = Image.composite(frame_texture(tex_size, second, style, seed), tex, ramp)
     frame_radius = round(b * (0.9 if style in ("modern", "m2003", "future") else 0.5))
     out.paste(tex, inner[:2], _rounded_mask(tex.size, frame_radius))
+    accent_color = _accent(style, accent) if accent else None
+    if accent_color:   # colored artifact: a band of the card's color around the frame's edge
+        ImageDraw.Draw(out).rounded_rectangle(inner, frame_radius, outline=accent_color + (255,),
+                                              width=max(3, b // 3))
     if style == "classic":
         _bevel(out, (inner[0], inner[1], inner[2] - 1, inner[3] - 1), max(1, b // 6))
 
@@ -436,10 +440,10 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
         _bevel(out, (ax - 5, art_y - 5, ax + aw + 4, art_y + ah + 4), 3, light=(0, 0, 0, 90),
                dark=(255, 255, 255, 70))
     elif style != "future":
-        if accent:   # colored artifact: the card's color as trim around the art
-            trim = PALETTES[style][accent][0] + (255,)
-            d.rounded_rectangle((ax - 6, art_y - 6, ax + aw + 5, art_y + ah + 5), art_radius + 6 if art_radius else 0,
-                                outline=trim, width=4)
+        if accent_color:   # colored artifact: the card's color around the art
+            band = max(4, b // 4)
+            d.rectangle((ax - band - 1, art_y - band - 1, ax + aw + band, art_y + ah + band),
+                        outline=accent_color + (255,), width=band)
         d.rounded_rectangle((ax - 2, art_y - 2, ax + aw + 1, art_y + ah + 1), art_radius, outline=(18, 18, 18, 255),
                             width=2)
 
@@ -452,7 +456,8 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
             box = (bar_x0, y, bar_x1, y + bar)
             shade = tuple(max(0, c - 40) for c in bar_color)
             d.rounded_rectangle((box[0] + 2, box[1] + 3, box[2] + 2, box[3] + 3), r, fill=(0, 0, 0, 90))
-            d.rounded_rectangle(box, r, fill=bar_color + (255,), outline=shade + (255,), width=max(2, bar // 14))
+            d.rounded_rectangle(box, r, fill=bar_color + (255,), outline=(accent_color or shade) + (255,),
+                                width=max(2, bar // (8 if accent_color else 14)))
             # Soft sheen: lighter toward the top of the bar.
             sheen = Image.linear_gradient("L").resize((box[2] - box[0], bar)).point(lambda v: (255 - v) // 5)
             light = Image.new("RGBA", sheen.size, (255, 255, 255, 0))
@@ -530,11 +535,18 @@ def split_kinds(info):
     return pair[0], pair[1]
 
 
-def art_window(canvas, art, box, style, rim_base):
+def _accent(style, kind):
+    """A colored artifact's color bands: the frame color, a little brighter."""
+    return tuple(min(255, int(c * 1.12 + 6)) for c in PALETTES[style][kind][0])
+
+
+def art_window(canvas, art, box, style, rim_base, accent=None):
     """Pastes art (already sized to box) into canvas at box = (x0, y0, x1,
     y1) and draws the edge where the art meets the frame, as each era drew
     it. rim_base: the frame color the trim around the art is darkened
-    from. Returns the new canvas."""
+    from. accent: a colored artifact's color - drawn as a solid band around
+    the art, as printed, instead of the darkened trim. Returns the new
+    canvas."""
     if style == "future":
         return future_window(canvas, art, box, rim_base)
     W, H = canvas.size
@@ -549,14 +561,17 @@ def art_window(canvas, art, box, style, rim_base):
         _bevel(canvas, (outer[0] - edge * 3, outer[1] - edge * 3, outer[2] + edge * 3, outer[3] + edge * 3),
                edge * 2, light=(0, 0, 0, 100), dark=(255, 255, 255, 70))
     elif style in ("modern", "m2003", "future"):
-        # The darker rim those frames have around the art window.
+        # The darker rim those frames have around the art window - or, on a
+        # colored artifact, a solid band of the card's color.
         rim = edge * 7
-        trim = tuple(int(c * 0.62) for c in rim_base) + (150,)
+        trim = (accent + (255,)) if accent else tuple(int(c * 0.62) for c in rim_base) + (150,)
         d = ImageDraw.Draw(canvas, "RGBA")
         r_box = (outer[0] - rim, outer[1] - rim, outer[2] + rim, outer[3] + rim)
-        d.rounded_rectangle(r_box, radius + rim if radius else 0, outline=trim, width=rim - edge)
-        d.rounded_rectangle(r_box, radius + rim if radius else 0, outline=(255, 255, 255, 70),
-                            width=max(1, edge // 2))
+        d.rectangle(r_box, outline=trim, width=rim - edge)
+        if accent:
+            d.rectangle(r_box, outline=tuple(int(c * 0.45) for c in accent) + (255,), width=max(1, edge // 2))
+        else:
+            d.rectangle(r_box, outline=(255, 255, 255, 70), width=max(1, edge // 2))
     # A soft shadow cast by the frame onto its own surface.
     shade = Image.new("L", canvas.size, 0)
     ImageDraw.Draw(shade).rounded_rectangle(
@@ -755,7 +770,23 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
         canvas.paste(art.resize((aw, ah), Image.LANCZOS), (ax, ay))
         return canvas
     rim = rim_color(style, first, second, accent)
-    canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim)
+    accent_color = _accent(style, accent) if accent else None
+    canvas = art_window(canvas, art.resize((aw, ah), Image.LANCZOS), (ax, ay, ax + aw, ay + ah), style, rim,
+                        accent_color)
+    if accent_color:
+        # The colored band that runs around a colored artifact's frame edge,
+        # at the outer edges of the bars (the screen's edges).
+        band = max(4, min(W, H) // 90)
+        d = ImageDraw.Draw(canvas)
+        dark = tuple(int(c * 0.45) for c in accent_color)
+        if ax > 0:
+            for x0 in (0, W - band):
+                d.rectangle((x0, 0, x0 + band - 1, H), fill=accent_color)
+            d.line((band, 0, band, H), fill=dark, width=max(1, band // 6))
+            d.line((W - band - 1, 0, W - band - 1, H), fill=dark, width=max(1, band // 6))
+        if ay > 0:
+            for y0 in (0, H - band):
+                d.rectangle((0, y0, W, y0 + band - 1), fill=accent_color)
     if style == "future":
         canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas

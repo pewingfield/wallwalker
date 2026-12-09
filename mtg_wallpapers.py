@@ -640,17 +640,16 @@ _MANA_PIP_CACHE = {}  # (token, size) -> PIL.Image, this run only
 
 def _parse_mana_token(token):
     """Normalize one {..} mana-cost token (already stripped of braces) to
-    either ('simple', code) for a single-glyph pip or ('split', (left,
-    right)) for a two-tone hybrid pip. Phyrexian ('W/P') collapses to a
-    solid pip of just the color half - Phyrexian mana doesn't have a real
-    second color, the /P means "or pay 2 life", so a fake second color
-    would be misleading rather than just simplified."""
+    ('simple', code), ('split', (left, right)) for a two-tone hybrid pip,
+    ('phyrexian', color) for {W/P} - the color's pip with the Phyrexian
+    mark, as printed - or ('split_phyrexian', (left, right)) for hybrid
+    Phyrexian {G/U/P}."""
     token = token.lower()
     parts = token.split("/")
     if len(parts) == 1:
         return "simple", parts[0]
     if parts[-1] == "p":
-        return "simple", parts[0]
+        return ("phyrexian", parts[0]) if len(parts) == 2 else ("split_phyrexian", (parts[0], parts[1]))
     return "split", (parts[0], parts[1])
 
 
@@ -678,16 +677,29 @@ def render_mana_pip(token, size, supersample=4):
     def draw_glyph(code, cx, cy, glyph_font):
         char = mana_map.get(code)
         if not char or not glyph_font:
+            # Not in the font (e.g. energy, half mana): its text rather than
+            # a blank pip.
+            label = code.upper()[:2]
+            text_font = _get_font(max(8, int(render_size * (0.55 if len(label) == 1 else 0.4))))
+            tb = draw.textbbox((0, 0), label, font=text_font)
+            draw.text((cx - (tb[2] - tb[0]) / 2 - tb[0], cy - (tb[3] - tb[1]) / 2 - tb[1]), label,
+                      font=text_font, fill=(25, 25, 25, 255))
             return
         gbbox = draw.textbbox((0, 0), char, font=glyph_font)
         gw, gh = gbbox[2] - gbbox[0], gbbox[3] - gbbox[1]
         draw.text((cx - gw / 2 - gbbox[0], cy - gh / 2 - gbbox[1]), char, font=glyph_font, fill=(25, 25, 25, 255))
 
     kind, value = _parse_mana_token(token)
-    if kind == "simple":
+    if kind in ("simple", "phyrexian"):
         color = MANA_COLORS.get(value, DEFAULT_MANA_COLOR)
         draw.ellipse(bbox, fill=color + (255,), outline=(20, 20, 20, 255), width=border)
-        draw_glyph(value, render_size / 2, render_size / 2, font)
+        draw_glyph("p" if kind == "phyrexian" else value, render_size / 2, render_size / 2, font)
+    elif kind == "split_phyrexian":
+        left, right = value
+        draw.pieslice(bbox, 135, 315, fill=MANA_COLORS.get(left, DEFAULT_MANA_COLOR) + (255,))
+        draw.pieslice(bbox, 315, 135, fill=MANA_COLORS.get(right, DEFAULT_MANA_COLOR) + (255,))
+        draw.ellipse(bbox, outline=(20, 20, 20, 255), width=border)
+        draw_glyph("p", render_size / 2, render_size / 2, font)
     else:
         left, right = value
         left_color = MANA_COLORS.get(left, DEFAULT_MANA_COLOR)

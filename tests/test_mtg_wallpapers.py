@@ -308,3 +308,16 @@ def test_colored_artifact_shows_its_color_bands():
     assert edge[2] > edge[0] + 80                      # blue, on the grey artifact frame
     inner = out.getpixel((60, 540))
     assert max(inner) - min(inner) < 40                # the bar itself stays artifact grey
+
+
+def test_mana_token_parsing():
+    assert mtg_wallpapers._parse_mana_token("G/P") == ("phyrexian", "g")
+    assert mtg_wallpapers._parse_mana_token("G/U/P") == ("split_phyrexian", ("g", "u"))
+    assert mtg_wallpapers._parse_mana_token("W/U") == ("split", ("w", "u"))
+    assert mtg_wallpapers._parse_mana_token("C") == ("simple", "c")
+
+
+def test_unknown_symbols_are_not_blank():
+    pip = mtg_wallpapers.render_mana_pip("e", 60).convert("L")
+    center = pip.crop((20, 20, 40, 40))
+    assert center.getextrema()[0] < 100            # something dark drawn in the middle

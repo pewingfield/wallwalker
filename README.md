@@ -60,6 +60,7 @@ Everything is in the tray icon's right-click menu:
 | RGB sync | Turns lighting sync on/off. Off hands your lights back to Synapse / iCUE / L-Connect |
 | Pause rotation | Freezes every monitor on its current card (ticked also while a card is held) |
 | Show a card... | Search for any card and show it on all monitors or one |
+| Current cards | Each monitor's card: *Open on Scryfall*, or *Never show this card* (undo from Tools) |
 | Appearance... | Card name, artist, set symbol, mana cost: on/off, which corner, size, distance from the edge; a card-style frame (Modern, 2003, Retro, Classic, Future Sight, or each card's own era) filling the bars beside the art or as a card layout; and the background (blurred art, solid color or black) - with a live preview |
 | Tools | Refresh card library (downloads new cards and re-renders old ones in the background, with progress and a Stop item - no need to run anything by hand), open the wallpaper folder, config file or log |
 | Follow Scryfall | Shows the card you're viewing on scryfall.com - see below |

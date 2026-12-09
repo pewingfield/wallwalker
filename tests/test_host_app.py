@@ -236,8 +236,10 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     items = _items(host_app.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
                                         "Appearance...", "Follow Scryfall", "Skip to next card",
+                                        *["Open on Scryfall", "Never show this card"] * 4,
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
-                                        "", "Refresh card library", "Stop library refresh", "Open wallpaper folder",
+                                        "", "Refresh card library", "Stop library refresh",
+                                        "Unblock all cards (0)", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -254,7 +256,8 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
 def test_tray_status_line_and_setup_visibility(fake_pystray):
     state = _state(openrgb_ready=False)
     items = _items(host_app.build_tray_icon(state))
-    status, setup = items[0], items[7]
+    status = items[0]
+    setup = next(i for i in items if i.label.startswith("Set up OpenRGB"))
     assert setup.visible(None) is True
     state["openrgb_ready"] = True
     assert setup.visible(None) is False
@@ -270,8 +273,9 @@ def test_tray_clicks_only_enqueue(fake_pystray):
         if item.enabled:
             item(icon)
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
+                        *[a for i in range(4) for a in (("card_open", i), ("card_block", i))],
                         ("setup_openrgb",),
-                        ("library_refresh",), ("library_stop",), ("open_wallpapers",),
+                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("open_wallpapers",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]
     assert icon.stopped  # Quit also ends the tray's own loop
@@ -1412,3 +1416,28 @@ def test_host_state_round_trip(tmp_path, monkeypatch):
     assert host_app.load_host_state() == {"library_refresh_ok": 123.0}
     (tmp_path / "host_state.json").write_text("not json", encoding="utf-8")
     assert host_app.load_host_state() == {}
+
+
+
+def test_current_cards_labels_and_scryfall_links(tmp_path):
+    one = types.SimpleNamespace(current_path=Path("Lightning Bolt [M10-146] aabbccdd.jpg"))
+    two = types.SimpleNamespace(current_path=Path("Delver of Secrets [ISD-51] face1 11223344.jpg"))
+    assert host_app.current_card_label({"windows": [one]}, 0) == "Lightning Bolt"
+    assert host_app.current_card_label({"windows": [one, two]}, 1) == "Monitor 2: Delver of Secrets"
+    assert host_app.current_card_label({"windows": [one]}, 2) == ""
+    assert host_app.scryfall_url(one.current_path) == "https://scryfall.com/card/m10/146"
+    assert host_app.scryfall_url(Path("Larder Zombie [PAL05-4] a7c0dcac.jpg")) == "https://scryfall.com/card/pal05/4"
+    assert host_app.card_id(two.current_path) == "11223344"
+
+
+def test_blocked_cards_leave_the_library(tmp_path):
+    d = _library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg"])
+    lib = host_app.Library()
+    lib.refresh(d)
+    assert len(lib.files) == 3
+    lib.set_blocked(["11223344"])               # Delver: both faces go
+    lib.refresh(d)
+    assert [p.name for p in lib.files] == ["Lightning Bolt [M10-146] aabbccdd.jpg"]
+    lib.set_blocked([])
+    lib.refresh(d)
+    assert len(lib.files) == 3

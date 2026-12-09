@@ -449,6 +449,27 @@ def card_setnum(path):
     return m.group("setnum") if m else ""
 
 
+_ID_RE = re.compile(r" (?P<id>[0-9a-fA-F]{8})\.[A-Za-z]+$")
+
+
+def card_id(path):
+    """The 8-hex Scryfall id prefix every wallpaper's filename ends with
+    (shared by all faces of a card), or None."""
+    m = _ID_RE.search(Path(path).name)
+    return m.group("id").lower() if m else None
+
+
+def scryfall_url(path):
+    """The card's page on Scryfall, from the [SET-NUM] in its filename."""
+    setnum = card_setnum(path)
+    if "-" not in setnum:
+        return None
+    code, number = setnum.split("-", 1)
+    from urllib.parse import quote
+
+    return f"https://scryfall.com/card/{quote(code.lower())}/{quote(number)}"
+
+
 class Library:
     """The wallpaper folder's image list plus a double-faced-card index,
     re-read only when the folder's modification time changes (with ~55k
@@ -460,6 +481,11 @@ class Library:
         self.files = []
         self.singles = []     # files that aren't a face of a multi-image card
         self._faces = {}      # card key -> face paths, front first
+        self.blocked = set()  # card ids the user chose never to see again
+
+    def set_blocked(self, ids):
+        self.blocked = {i.lower() for i in ids}
+        self._mtime = None    # re-filter on the next refresh
 
     def refresh(self, directory):
         directory = Path(directory)
@@ -471,6 +497,8 @@ class Library:
             return
         self._dir, self._mtime = directory, mtime
         self.files = list_images(directory)
+        if self.blocked:
+            self.files = [p for p in self.files if card_id(p) not in self.blocked]
         groups = {}
         for path in self.files:
             key = face_key(path)
@@ -1446,6 +1474,25 @@ class LibraryRefresh:
             self.summary = line.split("[ERROR]", 1)[1].strip()
 
 
+def current_card_label(state, index):
+    """Tray label for monitor index's card ("" hides the entry)."""
+    windows = state.get("windows") or []
+    if index >= len(windows) or not getattr(windows[index], "current_path", None):
+        return ""
+    name = card_name(windows[index].current_path)
+    return name if len(windows) == 1 else f"Monitor {index + 1}: {name}"
+
+
+def _current_card_item(state, index):
+    return pystray.MenuItem(
+        lambda item: current_card_label(state, index),
+        pystray.Menu(
+            pystray.MenuItem("Open on Scryfall", lambda icon, item: UI_ACTIONS.put(("card_open", index))),
+            pystray.MenuItem("Never show this card", lambda icon, item: UI_ACTIONS.put(("card_block", index))),
+        ),
+        visible=lambda item: current_card_label(state, index) != "")
+
+
 def build_tray_icon(state):
     """state is main()'s shared dict. The checked= callables read it fresh
     every time the menu opens; clicks only enqueue onto UI_ACTIONS."""
@@ -1469,6 +1516,7 @@ def build_tray_icon(state):
             checked=lambda item: bool(state["cfg"].get("scryfall_follow", False)),
         ),
         pystray.MenuItem("Skip to next card", lambda icon, item: UI_ACTIONS.put(("skip",))),
+        pystray.MenuItem("Current cards", pystray.Menu(*[_current_card_item(state, i) for i in range(4)])),
         pystray.MenuItem(
             "Set up OpenRGB (fans, RAM, motherboard)...",
             lambda icon, item: UI_ACTIONS.put(("setup_openrgb",)),
@@ -1482,6 +1530,9 @@ def build_tray_icon(state):
                              visible=lambda item: not (state.get("library") and state["library"].running)),
             pystray.MenuItem("Stop library refresh", lambda icon, item: UI_ACTIONS.put(("library_stop",)),
                              visible=lambda item: bool(state.get("library") and state["library"].running)),
+            pystray.MenuItem(lambda item: f"Unblock all cards ({len(state.get('blocked') or [])})",
+                             lambda icon, item: UI_ACTIONS.put(("unblock_all",)),
+                             visible=lambda item: bool(state.get("blocked"))),
             pystray.MenuItem("Open wallpaper folder", lambda icon, item: UI_ACTIONS.put(("open_wallpapers",))),
             pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
             pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
@@ -2693,6 +2744,9 @@ def main():
     rotator = Rotator(windows, get_cfg=lambda: state["cfg"], is_paused=lambda: state["paused"],
                       after=root.after, cancel=root.after_cancel)
     state["held"] = lambda: bool(rotator.held)
+    state["windows"] = windows          # the tray's "Current cards" reads it (same list, kept in place)
+    state["blocked"] = load_host_state().get("blocked_cards") or {}
+    rotator.library.set_blocked(state["blocked"])
     picker = {"window": None}
     appearance = {"window": None}
     scryfall_held = set()
@@ -2898,6 +2952,38 @@ def main():
             open_config_file()
         elif name == "open_log":
             open_file(LOG_PATH)
+        elif name in ("card_open", "card_block"):
+            index = action[1]
+            w = windows[index] if index < len(windows) else None
+            path = getattr(w, "current_path", None)
+            if path is None:
+                return
+            if name == "card_open":
+                url = scryfall_url(path)
+                if url:
+                    import webbrowser
+
+                    webbrowser.open(url)
+            else:
+                cid = card_id(path)
+                if cid:
+                    host_state = load_host_state()
+                    blocked = host_state.setdefault("blocked_cards", {})
+                    blocked[cid] = card_name(path)
+                    save_host_state(host_state)
+                    state["blocked"] = blocked
+                    rotator.library.set_blocked(blocked)
+                    rotator.library.refresh(wallpaper_dir(state["cfg"]))
+                    log.info("Blocked %s (%s)", card_name(path), cid)
+                    notify(f"You won't see {card_name(path)} again (undo: Tools > Unblock all cards).")
+                    rotator.fill([w])
+        elif name == "unblock_all":
+            host_state = load_host_state()
+            host_state["blocked_cards"] = {}
+            save_host_state(host_state)
+            state["blocked"] = {}
+            rotator.library.set_blocked([])
+            notify("All blocked cards can come up again.")
         elif name == "open_wallpapers":
             folder = wallpaper_dir(state["cfg"])
             folder.mkdir(parents=True, exist_ok=True)

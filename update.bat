@@ -1,5 +1,5 @@
 @echo off
-REM MTG Wallpaper update wrapper.
+REM Wallwalker library refresh wrapper (the app also runs it weekly itself).
 REM Task Scheduler runs this to refresh the wallpaper folder.
 
 setlocal

@@ -1,5 +1,5 @@
 # Registers a Windows Scheduled Task that auto-starts the standalone
-# wallpaper host (host_app.py: slideshow on every monitor + tray icon +
+# Wallwalker (wallwalker.py: slideshow on every monitor + tray icon +
 # RGB sync) at every login. (Earlier versions ran under Wallpaper Engine
 # with a separate "MTG Wallpaper Server" task; install.ps1 removes that.)
 #
@@ -7,11 +7,11 @@
 # in the folder that holds host.bat.
 #
 # To remove this task later:
-#   Unregister-ScheduledTask -TaskName "MTG Wallpaper Host" -Confirm:$false
+#   Unregister-ScheduledTask -TaskName "Wallwalker" -Confirm:$false
 
 $ErrorActionPreference = "Stop"
 
-$taskName  = "MTG Wallpaper Host"
+$taskName  = "Wallwalker"
 $scriptDir = $PSScriptRoot
 $batchPath = Join-Path $scriptDir "host.bat"
 
@@ -48,7 +48,7 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Settings $settings `
     -Principal $principal `
-    -Description "Runs the standalone MTG wallpaper host (per-monitor slideshow, tray icon, RGB sync), no Wallpaper Engine required."
+    -Description "Runs Wallwalker: Magic card art on every monitor, tray icon, RGB sync."
 
 Write-Host ""
 Write-Host "Registered scheduled task: $taskName"

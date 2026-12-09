@@ -1,7 +1,8 @@
-# MTG Wallpapers
+# Wallwalker
 
-Magic: The Gathering card art as your Windows desktop wallpaper - a
-different card on every monitor, cross-fading on a timer - with your RGB
+Planeswalkers walk between planes; Wallwalker walks Magic: The Gathering
+card art across your desktops. Every Windows monitor gets a
+different card, cross-fading on a timer - with your RGB
 lighting (Razer, Corsair, Lian Li, RAM, motherboard...) following the
 colors of the card on screen.
 
@@ -29,9 +30,9 @@ Windows 10 and 11 only.
 
 ## Install
 
-1. Download the latest `mtg-wallpapers-vX.Y.Z.zip` from
-   [Releases](https://github.com/pewingfield/mtg-wallpapers/releases) and
-   extract it somewhere permanent (e.g. `Documents\mtg-wallpapers`).
+1. Download the latest `wallwalker-vX.Y.Z.zip` from
+   [Releases](https://github.com/pewingfield/wallwalker/releases) and
+   extract it somewhere permanent (e.g. `Documents\wallwalker`).
    (Or `git clone` the repository - updates then come through git.)
 2. Double-click **`install.bat`**.
 
@@ -202,17 +203,21 @@ the log says which line and the defaults are used.
 ## Command line and automation
 
 Anything that can run a command - Stream Deck, Home Assistant, Task
-Scheduler, a script - can drive the running app:
+Scheduler, a script - can drive the running app. The `wallwalker` command
+works in any terminal (the app puts its folder on your user PATH):
 
 ```
-python host_app.py find delver
-python host_app.py show "Delver of Secrets"                  # all monitors, now
-python host_app.py show "Lightning Bolt" --set M10 --monitor 2 --hold
-python host_app.py show "Insectile Aberration" --monitor 1   # a back face, by name
-python host_app.py show "Shock" --next                       # queue for the next change
-python host_app.py resume                                    # release holds / unpause
-python host_app.py skip
+wallwalker find delver
+wallwalker show "Delver of Secrets"                  # all monitors, now
+wallwalker show "Lightning Bolt" --set M10 --monitor 2 --hold
+wallwalker show "Insectile Aberration" --monitor 1   # a back face, by name
+wallwalker show "Shock" --next                       # queue for the next change
+wallwalker resume                                    # release holds / unpause
+wallwalker skip
+wallwalker                                           # start it, if it isn't running
 ```
+
+(`python wallwalker.py ...` in the app folder does the same.)
 
 Each command drops a small JSON file into the `requests` folder, which the
 app picks up within a second - so anything that can write a file works
@@ -235,7 +240,7 @@ too, e.g. `{"card": "Delver of Secrets", "monitor": 2, "hold": true}`
 
 ## Troubleshooting
 
-Start with the log: tray -> *Tools* -> *Open log file* (`host_app.log` in the app
+Start with the log: tray -> *Tools* -> *Open log file* (`wallwalker.log` in the app
 folder). It records which monitors were found, how the windows were placed,
 what each RGB backend did, and any errors.
 
@@ -262,7 +267,7 @@ origin v1.0.0`); the Release workflow tests it and publishes the zip.
 
 | File | |
 | --- | --- |
-| `host_app.py` | The app: per-monitor windows, desktop pinning, rotation, tray, requests, Follow Scryfall, updates |
+| `wallwalker.py` | The app: per-monitor windows, desktop pinning, rotation, tray, requests, Follow Scryfall, updates |
 | `rgb_sync.py` | OpenRGB + Razer Chroma backends behind one on/off switch |
 | `stream.py` | Streaming mode: fetch and render cards from Scryfall into a rolling cache |
 | `updater.py` | Update checks and installs for git and release-zip installs (check-and-prompt only) |
@@ -270,7 +275,9 @@ origin v1.0.0`); the Release workflow tests it and publishes the zip.
 | `rotation_overrides.py` | Manual rotation fixes for art Scryfall stores sideways |
 | `install.bat` / `install.ps1` | Installer and `-Uninstall` |
 | `setup-openrgb.ps1` | OpenRGB install + elevated on-demand task |
+| `wallwalker.cmd` | The `wallwalker` command |
 | `host.bat`, `register-host-task.ps1`, `update.bat` | Launcher, at-logon task, and a manual library refresh |
+| `host_app.py` | Hands over to `wallwalker.py` for installs from before the rename |
 | `browser-extension/` | Follow Scryfall extension (Edge/Chrome) |
 | `tools/` | Art-rotation audit tooling |
 | `tests/` | pytest suite |
@@ -285,7 +292,7 @@ from [Keyrune](https://keyrune.andrewgioia.com/); mana symbols and the
 tray's planeswalker symbol from [Mana](https://mana.andrewgioia.com/), both
 by Andrew Gioia.
 
-MTG Wallpapers is unofficial Fan Content permitted under the Fan Content
+Wallwalker is unofficial Fan Content permitted under the Fan Content
 Policy. Not approved/endorsed by Wizards. Portions of the materials used
 are property of Wizards of the Coast. ©Wizards of the Coast LLC. See
 `LICENSE`.

@@ -122,5 +122,5 @@ Write-Host "  it installs its hardware driver and detects devices. To see which 
 Write-Host "  save your 'sync off' look as the 'MTG Wallpapers Off' profile: end OpenRGB in Task Manager,"
 Write-Host "  open it from the Start Menu with 'Run as administrator', do that, then close it."
 Write-Host ""
-Write-Host "Done. Turn on RGB sync from the MTG Wallpapers tray icon." -ForegroundColor Green
+Write-Host "Done. Turn on RGB sync from the Wallwalker tray icon." -ForegroundColor Green
 if ($Elevated) { Read-Host "Press Enter to close" | Out-Null }

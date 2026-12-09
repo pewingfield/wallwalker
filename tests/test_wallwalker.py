@@ -1,4 +1,4 @@
-"""Pure-logic tests for host_app.py - everything that doesn't need a
+"""Pure-logic tests for wallwalker.py - everything that doesn't need a
 display, Win32, or real RGB hardware. Run with: python -m pytest"""
 import json
 import sys
@@ -11,51 +11,51 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-import host_app
+import wallwalker
 
 
 @pytest.fixture
 def config_path(tmp_path, monkeypatch):
     path = tmp_path / "host_config.json"
-    monkeypatch.setattr(host_app, "CONFIG_PATH", path)
+    monkeypatch.setattr(wallwalker, "CONFIG_PATH", path)
     return path
 
 
 # --- config -------------------------------------------------------------
 
 def test_read_config_defaults_when_missing(config_path):
-    assert host_app.read_config() == host_app.DEFAULTS
+    assert wallwalker.read_config() == wallwalker.DEFAULTS
 
 
 def test_read_config_merges_valid_file(config_path):
     config_path.write_text(json.dumps({"interval_seconds": 5, "wallpaper_dir": "C:/x"}))
-    cfg = host_app.read_config()
+    cfg = wallwalker.read_config()
     assert cfg["interval_seconds"] == 5 and cfg["wallpaper_dir"] == "C:/x"
     assert cfg["shuffle"] is True  # untouched default
 
 
 def test_read_config_tolerates_bom(config_path):
     config_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"interval_seconds": 7}).encode())
-    assert host_app.read_config()["interval_seconds"] == 7
+    assert wallwalker.read_config()["interval_seconds"] == 7
 
 
 def test_read_config_invalid_json_falls_back_and_names_line(config_path, caplog):
     # The exact mistake from the first real run: an unquoted Windows path.
     config_path.write_text('{\n  "wallpaper_dir": C:\\Users\\me\\wallpapers,\n}')
-    assert host_app.read_config() == host_app.DEFAULTS
+    assert wallwalker.read_config() == wallwalker.DEFAULTS
     assert "offending line 2" in caplog.text
 
 
 def test_save_config_value_preserves_other_keys(config_path):
     config_path.write_text(json.dumps({"interval_seconds": 30}))
-    host_app.save_config_value("rgb_override_enabled", True, {})
+    wallwalker.save_config_value("rgb_override_enabled", True, {})
     assert json.loads(config_path.read_text()) == {"interval_seconds": 30, "rgb_override_enabled": True}
 
 
 def test_save_config_value_backs_up_unparsable_file(config_path):
     broken = '{"wallpaper_dir": C:\\bad}'
     config_path.write_text(broken)
-    host_app.save_config_value("rgb_override_enabled", True, dict(host_app.DEFAULTS))
+    wallwalker.save_config_value("rgb_override_enabled", True, dict(wallwalker.DEFAULTS))
     assert config_path.with_name("host_config.json.bak").read_text() == broken
     assert json.loads(config_path.read_text())["rgb_override_enabled"] is True
 
@@ -65,45 +65,45 @@ def test_save_config_value_backs_up_unparsable_file(config_path):
 def test_pick_next_shuffle_avoids_recent():
     files = [Path(f"{c}.jpg") for c in "abcde"]
     recent = []
-    picks = [host_app.pick_next(files, recent, True) for _ in range(5)]
+    picks = [wallwalker.pick_next(files, recent, True) for _ in range(5)]
     assert sorted(picks) == sorted(files)  # all five shown before any repeat
 
 
 def test_pick_next_sequential_walks_in_order_and_wraps():
     files = [Path(f"{c}.jpg") for c in "cab"]  # deliberately unsorted
     cursor = [-1]
-    picks = [host_app.pick_next(files, [], False, cursor).stem for _ in range(4)]
+    picks = [wallwalker.pick_next(files, [], False, cursor).stem for _ in range(4)]
     assert picks == ["a", "b", "c", "a"]
 
 
 def test_pick_next_empty():
-    assert host_app.pick_next([], [], True) is None
+    assert wallwalker.pick_next([], [], True) is None
 
 
 def test_list_images_filters_extensions(tmp_path):
     for name in ("a.jpg", "b.PNG", "c.jpeg", "notes.txt", "manifest.js"):
         (tmp_path / name).write_bytes(b"")
-    assert sorted(p.name for p in host_app.list_images(tmp_path)) == ["a.jpg", "b.PNG", "c.jpeg"]
-    assert host_app.list_images(tmp_path / "missing") == []
+    assert sorted(p.name for p in wallwalker.list_images(tmp_path)) == ["a.jpg", "b.PNG", "c.jpeg"]
+    assert wallwalker.list_images(tmp_path / "missing") == []
 
 
 # --- image fitting and colors ------------------------------------------
 
 def test_fit_to_screen_same_size_is_untouched():
     img = Image.new("RGB", (1920, 1080), (10, 20, 30))
-    assert host_app.fit_to_screen(img, (1920, 1080)) is img
+    assert wallwalker.fit_to_screen(img, (1920, 1080)) is img
 
 
 def test_fit_to_screen_letterboxes_without_stretching():
     img = Image.new("RGB", (1920, 1080), (200, 0, 0))  # 16:9 onto 16:10
-    out = host_app.fit_to_screen(img, (1920, 1200))
+    out = wallwalker.fit_to_screen(img, (1920, 1200))
     assert out.size == (1920, 1200)
     assert out.getpixel((960, 5)) == (0, 0, 0)       # black bar on top
     assert out.getpixel((960, 600))[0] > 190         # image intact in the middle
 
 
 def test_fit_to_screen_portrait_monitor():
-    out = host_app.fit_to_screen(Image.new("RGB", (1920, 1080), (0, 200, 0)), (1080, 1920))
+    out = wallwalker.fit_to_screen(Image.new("RGB", (1920, 1080), (0, 200, 0)), (1080, 1920))
     assert out.size == (1080, 1920)
     assert out.getpixel((540, 10)) == (0, 0, 0)
 
@@ -111,18 +111,18 @@ def test_fit_to_screen_portrait_monitor():
 def test_dominant_colors_ranks_by_area():
     img = Image.new("RGB", (100, 100), (0, 0, 200))
     img.paste((0, 200, 0), (0, 0, 100, 40))
-    colors = host_app.dominant_colors(img)
+    colors = wallwalker.dominant_colors(img)
     assert colors[0] == (0, 0, 200) and colors[1] == (0, 200, 0)
 
 
 def test_dominant_colors_ignores_near_black():
-    assert host_app.dominant_colors(Image.new("RGB", (50, 50), (10, 10, 10))) == []
+    assert wallwalker.dominant_colors(Image.new("RGB", (50, 50), (10, 10, 10))) == []
 
 
 def test_saturate():
-    assert host_app.saturate((100, 150, 200), 1.0) == (100, 150, 200)
-    assert host_app.saturate((100, 150, 200), 2.0) == (50, 150, 250)
-    assert host_app.saturate((0, 120, 240), 3.0) == (0, 120, 255)  # avg 120; 480 clamps to 255
+    assert wallwalker.saturate((100, 150, 200), 1.0) == (100, 150, 200)
+    assert wallwalker.saturate((100, 150, 200), 2.0) == (50, 150, 250)
+    assert wallwalker.saturate((0, 120, 240), 3.0) == (0, 120, 255)  # avg 120; 480 clamps to 255
 
 
 # --- planeswalker icon --------------------------------------------------
@@ -130,11 +130,11 @@ def test_saturate():
 def test_planeswalker_glyph_from_comma_joined_rule():
     css = '.ms-p::before {\n  content: "\\e618";\n}\n' \
           '.ms-planeswalker::before, .ms-watermark-planeswalker::before {\n  content: "\\e623";\n}\n'
-    assert host_app.planeswalker_glyph(css) == "\ue623"
+    assert wallwalker.planeswalker_glyph(css) == "\ue623"
 
 
 def test_planeswalker_glyph_fallback():
-    assert host_app.planeswalker_glyph("") == host_app.PLANESWALKER_CODEPOINT_FALLBACK
+    assert wallwalker.planeswalker_glyph("") == wallwalker.PLANESWALKER_CODEPOINT_FALLBACK
 
 
 def _cached_mana_font():
@@ -148,7 +148,7 @@ def _cached_mana_font():
 def test_planeswalker_icon_renders_from_font():
     files = _cached_mana_font()
     for light, expected in ((False, (255, 255, 255)), (True, (0, 0, 0))):
-        img = host_app.planeswalker_icon_image(64, light_background=light, font_files=files)
+        img = wallwalker.planeswalker_icon_image(64, light_background=light, font_files=files)
         assert img.size == (64, 64) and img.mode == "RGBA"
         alpha = img.getchannel("A")
         bbox = alpha.getbbox()
@@ -159,7 +159,7 @@ def test_planeswalker_icon_renders_from_font():
 
 
 def test_planeswalker_icon_placeholder_when_font_missing(tmp_path, caplog):
-    img = host_app.planeswalker_icon_image(32, font_files=(tmp_path / "no.ttf", tmp_path / "no.css"))
+    img = wallwalker.planeswalker_icon_image(32, font_files=(tmp_path / "no.ttf", tmp_path / "no.css"))
     assert img.size == (32, 32)
     assert "placeholder" in caplog.text
 
@@ -197,22 +197,22 @@ class _Icon:
 @pytest.fixture
 def fake_pystray(monkeypatch, tmp_path):
     # The real pystray needs a display (X11 here, Win32 on Windows).
-    monkeypatch.setattr(host_app, "pystray",
+    monkeypatch.setattr(wallwalker, "pystray",
                         types.SimpleNamespace(Menu=_Menu, MenuItem=_MenuItem, Icon=_Icon), raising=False)
-    monkeypatch.setattr(host_app, "planeswalker_icon_image", lambda *a, **k: Image.new("RGBA", (64, 64)))
-    while not host_app.UI_ACTIONS.empty():
-        host_app.UI_ACTIONS.get()
+    monkeypatch.setattr(wallwalker, "planeswalker_icon_image", lambda *a, **k: Image.new("RGBA", (64, 64)))
+    while not wallwalker.UI_ACTIONS.empty():
+        wallwalker.UI_ACTIONS.get()
 
 
 def _drain():
     out = []
-    while not host_app.UI_ACTIONS.empty():
-        out.append(host_app.UI_ACTIONS.get())
+    while not wallwalker.UI_ACTIONS.empty():
+        out.append(wallwalker.UI_ACTIONS.get())
     return out
 
 
 def _state(**extra):
-    return {"cfg": dict(host_app.DEFAULTS), "paused": False, "rgb_status": None, "openrgb_ready": True, **extra}
+    return {"cfg": dict(wallwalker.DEFAULTS), "paused": False, "rgb_status": None, "openrgb_ready": True, **extra}
 
 
 def _items(icon):
@@ -233,7 +233,7 @@ def _items(icon):
 
 def test_tray_menu_items_and_checked_state(fake_pystray):
     state = _state()
-    items = _items(host_app.build_tray_icon(state))
+    items = _items(wallwalker.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
                                         "Appearance...", "Follow Scryfall", "Skip to next card",
                                         *["Open on Scryfall", "Never show this card"] * 4,
@@ -255,7 +255,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
 
 def test_tray_status_line_and_setup_visibility(fake_pystray):
     state = _state(openrgb_ready=False)
-    items = _items(host_app.build_tray_icon(state))
+    items = _items(wallwalker.build_tray_icon(state))
     status = items[0]
     setup = next(i for i in items if i.label.startswith("Set up OpenRGB"))
     assert setup.visible(None) is True
@@ -268,7 +268,7 @@ def test_tray_status_line_and_setup_visibility(fake_pystray):
 
 
 def test_tray_clicks_only_enqueue(fake_pystray):
-    icon = host_app.build_tray_icon(_state())
+    icon = wallwalker.build_tray_icon(_state())
     for item in _items(icon):
         if item.enabled:
             item(icon)
@@ -303,7 +303,7 @@ class _RecordingRgb:
 def test_rgb_worker_coalesces_pushes_without_reordering():
     rgb = _RecordingRgb()
     rgb.gate.clear()  # hold the worker so everything below queues up
-    worker = host_app.RgbWorker(rgb)
+    worker = wallwalker.RgbWorker(rgb)
     worker.set_enabled(True)
     for c in [(1, 0, 0), (2, 0, 0), (3, 0, 0)]:
         worker.push(c)
@@ -323,7 +323,7 @@ def test_rgb_worker_survives_backend_exception():
             raise RuntimeError("synapse went away")
 
     rgb = Boom()
-    worker = host_app.RgbWorker(rgb)
+    worker = wallwalker.RgbWorker(rgb)
     worker.push((1, 2, 3))
     worker.set_enabled(True)
     worker.close()
@@ -336,7 +336,7 @@ def test_rgb_worker_reports_status_after_enable():
             return {"openrgb": "2 devices", "razer": "connected"}
 
     seen = []
-    worker = host_app.RgbWorker(WithStatus(), on_status=lambda st, enabled: seen.append((st, enabled)))
+    worker = wallwalker.RgbWorker(WithStatus(), on_status=lambda st, enabled: seen.append((st, enabled)))
     worker.set_enabled(True)
     worker.push((1, 1, 1))
     worker.set_enabled(False)
@@ -348,7 +348,7 @@ def test_rgb_worker_reports_status_after_enable():
 
 def test_rgb_worker_never_blocks_the_caller():
     rgb = _RecordingRgb(delay=0.5)
-    worker = host_app.RgbWorker(rgb)
+    worker = wallwalker.RgbWorker(rgb)
     start = time.monotonic()
     worker.push((1, 1, 1))
     worker.push((2, 2, 2))
@@ -360,9 +360,9 @@ def test_rgb_worker_never_blocks_the_caller():
 
 @pytest.mark.skipif(sys.platform == "win32", reason="checks the non-Windows fallbacks")
 def test_non_windows_stubs():
-    assert host_app.list_monitors()[0]["primary"] is True
-    assert host_app.acquire_single_instance() is True
-    assert host_app.taskbar_is_light() is False
+    assert wallwalker.list_monitors()[0]["primary"] is True
+    assert wallwalker.acquire_single_instance() is True
+    assert wallwalker.taskbar_is_light() is False
 
 
 def test_tray_menu_rebuilds_on_right_click_before_showing(monkeypatch):
@@ -378,9 +378,9 @@ def test_tray_menu_rebuilds_on_right_click_before_showing(monkeypatch):
         def _on_notify(self, wparam, lparam):
             calls.append(("show", lparam))
 
-    monkeypatch.setattr(host_app, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
-    monkeypatch.setattr(host_app.sys, "platform", "win32")
-    icon = host_app.tray_icon_class()()
+    monkeypatch.setattr(wallwalker, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
+    monkeypatch.setattr(wallwalker.sys, "platform", "win32")
+    icon = wallwalker.tray_icon_class()()
     icon._on_notify(0, 0x0205)  # right-click: rebuild first, then pystray shows it
     icon._on_notify(0, 0x0202)  # left-click: no rebuild
     assert calls == ["rebuild", ("show", 0x0205), ("show", 0x0202)]
@@ -390,9 +390,9 @@ def test_tray_icon_class_falls_back_without_pystray_internals(monkeypatch):
     class Base:
         pass
 
-    monkeypatch.setattr(host_app, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
-    monkeypatch.setattr(host_app.sys, "platform", "win32")
-    assert host_app.tray_icon_class() is Base
+    monkeypatch.setattr(wallwalker, "pystray", types.SimpleNamespace(Icon=Base), raising=False)
+    monkeypatch.setattr(wallwalker.sys, "platform", "win32")
+    assert wallwalker.tray_icon_class() is Base
 
 
 # --- rotation and double-faced cards ------------------------------------
@@ -438,20 +438,20 @@ BACK = "Insectile Aberration [ISD-51] face2 11223344.jpg"
 
 def _rotator(tmp_path, names, cfg=None, n=2):
     d = _library_dir(tmp_path, names)
-    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d), **(cfg or {})}
+    cfg = {**wallwalker.DEFAULTS, "wallpaper_dir": str(d), **(cfg or {})}
     # Deliberately created primary-first/out of physical order, like list_monitors().
     wins = [_Win(i, left) for i, left in enumerate([0, 1920, -1920][:n])]
     sched = _Sched()
     paused = {"v": False}
-    rot = host_app.Rotator(wins, get_cfg=lambda: cfg, is_paused=lambda: paused["v"],
+    rot = wallwalker.Rotator(wins, get_cfg=lambda: cfg, is_paused=lambda: paused["v"],
                            after=sched.after, cancel=sched.cancel)
     return rot, wins, sched, paused, cfg
 
 
 def test_face_key_and_library_pairs(tmp_path):
-    assert host_app.face_key(FRONT) == (("ISD-51", "11223344"), 1)
-    assert host_app.face_key("Lightning Bolt [M10-146] aabbccdd.jpg") is None
-    lib = host_app.Library()
+    assert wallwalker.face_key(FRONT) == (("ISD-51", "11223344"), 1)
+    assert wallwalker.face_key("Lightning Bolt [M10-146] aabbccdd.jpg") is None
+    lib = wallwalker.Library()
     lib.refresh(_library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg",
                                         "Lone Face [XYZ-1] face1 99999999.jpg"]))
     assert [p.name for p in lib.faces_of(tmp_path / BACK)] == [FRONT, BACK]
@@ -495,7 +495,7 @@ def test_cascade_mode_offsets_monitors_left_to_right(tmp_path):
 def test_dfc_front_left_back_right_in_sync(tmp_path, monkeypatch):
     rot, wins, sched, _, _ = _rotator(tmp_path, [FRONT, BACK] + [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(5)])
     # Force the lead to draw the BACK face: it should still show the front.
-    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+    monkeypatch.setattr(wallwalker, "pick_next", lambda pool, recent, shuffle, cursor=None:
                         tmp_path / BACK if any(p.name == BACK for p in pool) else pool[0])
     rot.start()
     sched.run()
@@ -505,7 +505,7 @@ def test_dfc_front_left_back_right_in_sync(tmp_path, monkeypatch):
 def test_dfc_back_follows_one_step_later_in_cascade(tmp_path, monkeypatch):
     rot, wins, sched, _, _ = _rotator(tmp_path, [FRONT, BACK, "Bolt [M10-1] 0000000a.jpg"],
                                       {"rotation_mode": "cascade", "cascade_seconds": 3})
-    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+    monkeypatch.setattr(wallwalker, "pick_next", lambda pool, recent, shuffle, cursor=None:
                         tmp_path / FRONT if any(p.name == FRONT for p in pool) else pool[0])
     rot.start()
     sched.run()  # lead (left) at t=0
@@ -548,9 +548,9 @@ def test_pause_holds_and_skip_forces(tmp_path):
 def test_library_rescans_only_when_folder_changes(tmp_path, monkeypatch):
     _library_dir(tmp_path, ["A [S-1] 00000001.jpg"])
     calls = []
-    real = host_app.list_images
-    monkeypatch.setattr(host_app, "list_images", lambda d: calls.append(d) or real(d))
-    lib = host_app.Library()
+    real = wallwalker.list_images
+    monkeypatch.setattr(wallwalker, "list_images", lambda d: calls.append(d) or real(d))
+    lib = wallwalker.Library()
     lib.refresh(tmp_path)
     lib.refresh(tmp_path)
     assert len(calls) == 1
@@ -573,9 +573,9 @@ class _Clock:
 
 
 def _watcher(validate=lambda: (True, "")):
-    mtimes = {"host_app.py": 1.0, "rgb_sync.py": 1.0}
+    mtimes = {"wallwalker.py": 1.0, "rgb_sync.py": 1.0}
     clock = _Clock()
-    w = host_app.CodeWatcher(lambda: dict(mtimes), validate, clock=clock, settle_seconds=3)
+    w = wallwalker.CodeWatcher(lambda: dict(mtimes), validate, clock=clock, settle_seconds=3)
     return w, mtimes, clock
 
 
@@ -588,7 +588,7 @@ def test_code_watcher_quiet_when_nothing_changes():
 
 def test_code_watcher_waits_for_pull_to_settle_then_restarts():
     w, mtimes, clock = _watcher()
-    mtimes["host_app.py"] = 2.0          # git pull writes the first file
+    mtimes["wallwalker.py"] = 2.0          # git pull writes the first file
     assert w.poll() is None
     clock.t += 2
     mtimes["rgb_sync.py"] = 2.0          # ...and another, two seconds later
@@ -596,13 +596,13 @@ def test_code_watcher_waits_for_pull_to_settle_then_restarts():
     clock.t += 2
     assert w.poll() is None              # only 2s since the last change
     clock.t += 2
-    assert w.poll() == ("restart", ["host_app.py", "rgb_sync.py"])
+    assert w.poll() == ("restart", ["rgb_sync.py", "wallwalker.py"])
 
 
 def test_code_watcher_reports_broken_once_and_keeps_running():
     calls = []
     w, mtimes, clock = _watcher(validate=lambda: calls.append(1) or (False, "ModuleNotFoundError: No module named 'x'"))
-    mtimes["host_app.py"] = 2.0
+    mtimes["wallwalker.py"] = 2.0
     w.poll()
     clock.t += 4
     assert w.poll() == ("broken", "ModuleNotFoundError: No module named 'x'")
@@ -612,14 +612,14 @@ def test_code_watcher_reports_broken_once_and_keeps_running():
     assert len(calls) == 1
     # A fix lands (another pull): validated again, and this time restarts.
     w.validate = lambda: (True, "")
-    mtimes["host_app.py"] = 3.0
+    mtimes["wallwalker.py"] = 3.0
     w.poll()
     clock.t += 4
-    assert w.poll() == ("restart", ["host_app.py"])
+    assert w.poll() == ("restart", ["wallwalker.py"])
 
 
 def test_validate_code_against_this_repo():
-    ok, detail = host_app.validate_code()
+    ok, detail = wallwalker.validate_code()
     assert ok, detail
 
 
@@ -628,13 +628,13 @@ def test_crossfade_finishes_on_time_on_a_slow_machine(monkeypatch):
     30 fps): the fade must still end at ~transition_seconds, with fewer
     frames, and blend progress must only move forward."""
     now = {"t": 100.0}
-    monkeypatch.setattr(host_app.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(wallwalker.time, "monotonic", lambda: now["t"])
     alphas = []
     monkeypatch.setattr(Image, "blend", lambda a, b, alpha: alphas.append(alpha) or b)
 
     queue = []
     win = types.SimpleNamespace(after=lambda ms, fn: queue.append((ms, fn)), winfo_exists=lambda: 1)
-    mw = object.__new__(host_app.MonitorWindow)
+    mw = object.__new__(wallwalker.MonitorWindow)
     shown = []
 
     def fake_show(img):
@@ -667,7 +667,7 @@ LIB = [FRONT, BACK,
 
 
 def _lib(tmp_path):
-    lib = host_app.Library()
+    lib = wallwalker.Library()
     lib.refresh(_library_dir(tmp_path, LIB))
     return lib
 
@@ -694,20 +694,20 @@ def test_find_card_exact_set_back_face_and_partial(tmp_path):
 
 def test_resolve_request_variants_and_errors(tmp_path):
     lib = _lib(tmp_path)
-    kind, path, target, when, hold = host_app.resolve_request(
+    kind, path, target, when, hold = wallwalker.resolve_request(
         {"card": "Delver of Secrets", "monitor": 2, "when": "next", "hold": True}, lib, 2)
     assert (kind, path.name, target, when, hold) == ("show", FRONT, 1, "next", True)
-    assert host_app.resolve_request({"card": "Delver of Secrets", "face": 2}, lib, 2)[1].name == BACK
-    assert host_app.resolve_request({"file": "Shock [M19-156] aaaa0004.jpg"}, lib, 2)[2] == "all"
-    assert host_app.resolve_request({"action": "resume"}, lib, 2) == ("resume",)
-    assert host_app.resolve_request({"card": "Nope", "set": "ABC", "monitor": 1}, lib, 2) == \
+    assert wallwalker.resolve_request({"card": "Delver of Secrets", "face": 2}, lib, 2)[1].name == BACK
+    assert wallwalker.resolve_request({"file": "Shock [M19-156] aaaa0004.jpg"}, lib, 2)[2] == "all"
+    assert wallwalker.resolve_request({"action": "resume"}, lib, 2) == ("resume",)
+    assert wallwalker.resolve_request({"card": "Nope", "set": "ABC", "monitor": 1}, lib, 2) == \
         ("fetch", {"name": "Nope", "set": "ABC", "face": None}, 0, "now", False)   # not local: fetch it
     for bad, msg in [({"file": "x.jpg"}, "no file named"),
                      ({"card": "Shock", "monitor": 3}, "monitor must be"), ({"card": "Shock", "face": 2}, "has 1 face"),
                      ({"card": "Shock", "when": "later"}, "when must be"), ({}, "needs 'card' or 'file'"),
                      ({"action": "dance"}, "unknown action")]:
         with pytest.raises(ValueError, match=msg):
-            host_app.resolve_request(bad, lib, 2)
+            wallwalker.resolve_request(bad, lib, 2)
 
 
 def test_display_all_spreads_dfc_and_copies_single_card(tmp_path):
@@ -741,7 +741,7 @@ def test_hold_keeps_monitor_still_and_out_of_pairing(tmp_path, monkeypatch):
     sched.run()
     rot.display(tmp_path / "Shock [M19-156] aaaa0004.jpg", target=1, hold=True)
     # Lead now always draws the DFC; the held right monitor must not get its back.
-    monkeypatch.setattr(host_app, "pick_next", lambda pool, recent, shuffle, cursor=None:
+    monkeypatch.setattr(wallwalker, "pick_next", lambda pool, recent, shuffle, cursor=None:
                         tmp_path / FRONT if any(p.name == FRONT for p in pool) else pool[0])
     for _ in range(3):
         sched.run()
@@ -762,30 +762,30 @@ def test_skip_releases_holds(tmp_path):
 
 
 def test_cli_show_writes_request_host_reads_it(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path / "requests")
-    assert host_app.cli(["show", "Delver of Secrets", "--monitor", "2", "--hold"]) == 0
-    assert host_app.cli(["resume"]) == 0
+    monkeypatch.setattr(wallwalker, "REQUESTS_DIR", tmp_path / "requests")
+    assert wallwalker.cli(["show", "Delver of Secrets", "--monitor", "2", "--hold"]) == 0
+    assert wallwalker.cli(["resume"]) == 0
     assert list((tmp_path / "requests").glob("*.tmp")) == []      # renamed into place, never half-written
-    reqs = host_app.take_requests()
+    reqs = wallwalker.take_requests()
     assert reqs == [{"action": "show", "card": "Delver of Secrets", "monitor": "2", "when": "now", "hold": True},
                     {"action": "resume"}]
-    assert host_app.take_requests() == []                         # consumed
+    assert wallwalker.take_requests() == []                         # consumed
 
 
 def test_cli_find(tmp_path, monkeypatch, capsys):
     d = _library_dir(tmp_path, LIB)
-    monkeypatch.setattr(host_app, "read_config", lambda: {**host_app.DEFAULTS, "wallpaper_dir": str(d)})
-    assert host_app.cli(["find", "bolt"]) == 0
+    monkeypatch.setattr(wallwalker, "read_config", lambda: {**wallwalker.DEFAULTS, "wallpaper_dir": str(d)})
+    assert wallwalker.cli(["find", "bolt"]) == 0
     out = capsys.readouterr().out
     assert "Lightning Bolt (M10-146)" in out and "Shock" not in out
-    assert host_app.cli(["find", "zzzz"]) == 1
+    assert wallwalker.cli(["find", "zzzz"]) == 1
 
 
 def test_take_requests_skips_garbage(tmp_path, monkeypatch):
-    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path)
+    monkeypatch.setattr(wallwalker, "REQUESTS_DIR", tmp_path)
     (tmp_path / "1.json").write_text("{not json")
     (tmp_path / "2.json").write_text('{"action": "skip"}')
-    assert host_app.take_requests() == [{"action": "skip"}]
+    assert wallwalker.take_requests() == [{"action": "skip"}]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -797,17 +797,17 @@ EDGE_TITLE = ("Delver of Secrets // Insectile Aberration \u00b7 Innistrad (ISD) 
 
 
 def test_parse_scryfall_title():
-    assert host_app.parse_scryfall_title(EDGE_TITLE) == {
+    assert wallwalker.parse_scryfall_title(EDGE_TITLE) == {
         "name": "Delver of Secrets // Insectile Aberration", "set": "ISD", "number": "51"}
-    assert host_app.parse_scryfall_title(
+    assert wallwalker.parse_scryfall_title(
         "Sol Ring \u00b7 Commander 2021 (c21) #263p \u00b7 Scryfall Magic The Gathering Search")["number"] == "263p"
-    assert host_app.parse_scryfall_title("lightning bolt \u00b7 Scryfall Magic The Gathering Search") is None  # search page
-    assert host_app.parse_scryfall_title("Inbox - Outlook") is None
-    assert host_app.parse_scryfall_title("") is None
+    assert wallwalker.parse_scryfall_title("lightning bolt \u00b7 Scryfall Magic The Gathering Search") is None  # search page
+    assert wallwalker.parse_scryfall_title("Inbox - Outlook") is None
+    assert wallwalker.parse_scryfall_title("") is None
 
 
 def test_scryfall_follower_show_dedupe_and_leave():
-    f = host_app.ScryfallFollower()
+    f = wallwalker.ScryfallFollower()
     assert f.feed(EDGE_TITLE)[0] == "show"
     assert f.feed(EDGE_TITLE) is None                                   # same card: not re-shown
     assert f.feed("bolt \u00b7 Scryfall Magic The Gathering Search")[0] == "unparsed"  # search page: reported, not "left"
@@ -818,7 +818,7 @@ def test_scryfall_follower_show_dedupe_and_leave():
 
 
 def test_scryfall_follower_reports_unrecognised_scryfall_titles_once():
-    f = host_app.ScryfallFollower()
+    f = wallwalker.ScryfallFollower()
     odd = "Some Card - scryfall.com"
     assert f.feed(odd) == ("unparsed", odd)
     assert f.feed(odd) is None                                          # once per title
@@ -837,11 +837,11 @@ def test_find_by_setnum_returns_front_of_dfc(tmp_path):
 
 
 def test_scryfall_action_from_extension_payloads():
-    assert host_app.scryfall_action({"card": {"set": "30a", "number": "558", "slug": "mox-ruby"}}) == \
+    assert wallwalker.scryfall_action({"card": {"set": "30a", "number": "558", "slug": "mox-ruby"}}) == \
         ("scryfall", {"name": "mox ruby", "set": "30A", "number": "558"})
-    assert host_app.scryfall_action({"left": True}) == ("scryfall_left",)
+    assert wallwalker.scryfall_action({"left": True}) == ("scryfall_left",)
     for bad in [None, [], {}, {"card": {"set": "ISD"}}, {"card": "ISD/51"}]:
-        assert host_app.scryfall_action(bad) is None
+        assert wallwalker.scryfall_action(bad) is None
 
 
 def test_scryfall_listener_accepts_only_the_extension():
@@ -849,7 +849,7 @@ def test_scryfall_listener_accepts_only_the_extension():
     import urllib.error
 
     got = []
-    server = host_app.start_scryfall_listener(0, got.append)
+    server = wallwalker.start_scryfall_listener(0, got.append)
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}/scryfall"
 
@@ -882,26 +882,26 @@ def test_scryfall_listener_falls_back_past_blocked_ports_and_answers_ping():
     blocker.listen()
     taken = blocker.getsockname()[1]
     try:
-        server = host_app.start_scryfall_listener([taken, 0], lambda a: None)  # first port is busy
+        server = wallwalker.start_scryfall_listener([taken, 0], lambda a: None)  # first port is busy
         assert server is not None and server.server_address[1] != taken
         req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/ping",
                                      headers={"X-MTG-Wallpapers": "1"})
         assert urllib.request.urlopen(req, timeout=3).status == 204
         server.shutdown()
-        assert host_app.start_scryfall_listener([taken], lambda a: None) is None
+        assert wallwalker.start_scryfall_listener([taken], lambda a: None) is None
     finally:
         blocker.close()
 
 
 def test_extension_and_host_agree_on_ports():
-    js = (Path(host_app.__file__).parent / "browser-extension" / "background.js").read_text()
+    js = (Path(wallwalker.__file__).parent / "browser-extension" / "background.js").read_text()
     ports = json.loads(re.search(r"const PORTS = (\[[^\]]*\]);", js).group(1))
-    assert ports == host_app.DEFAULTS["scryfall_ports"]
+    assert ports == wallwalker.DEFAULTS["scryfall_ports"]
 
 
 def test_extension_has_permission_for_every_port():
-    manifest = json.loads((Path(host_app.__file__).parent / "browser-extension" / "manifest.json").read_text())
-    for port in host_app.DEFAULTS["scryfall_ports"]:
+    manifest = json.loads((Path(wallwalker.__file__).parent / "browser-extension" / "manifest.json").read_text())
+    for port in wallwalker.DEFAULTS["scryfall_ports"]:
         assert f"http://127.0.0.1:{port}/*" in manifest["host_permissions"]
 
 
@@ -909,10 +909,10 @@ def test_extension_has_permission_for_every_port():
 # --- streaming mode -------------------------------------------------------
 
 def test_wallpaper_dir_in_stream_mode(tmp_path):
-    cfg = {**host_app.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path / "cache"),
+    cfg = {**wallwalker.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path / "cache"),
            "wallpaper_dir": str(tmp_path / "lib")}
-    assert host_app.wallpaper_dir(cfg) == tmp_path / "cache"
-    assert host_app.wallpaper_dir({**cfg, "library_mode": "local"}) == tmp_path / "lib"
+    assert wallwalker.wallpaper_dir(cfg) == tmp_path / "cache"
+    assert wallwalker.wallpaper_dir({**cfg, "library_mode": "local"}) == tmp_path / "lib"
 
 
 class _FakeFetcher:
@@ -944,11 +944,11 @@ class _FakeFetcher:
 
 
 def _worker(tmp_path, cfg_extra=None):
-    cfg = {**host_app.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path), **(cfg_extra or {})}
+    cfg = {**wallwalker.DEFAULTS, "library_mode": "stream", "stream_cache_dir": str(tmp_path), **(cfg_extra or {})}
     posted = []
     mons = [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True},
             {"left": 1920, "top": 0, "width": 2560, "height": 1440, "primary": False}]
-    w = host_app.StreamWorker(lambda: cfg, mons, lambda: ["on-screen.jpg"], posted.append,
+    w = wallwalker.StreamWorker(lambda: cfg, mons, lambda: ["on-screen.jpg"], posted.append,
                               fetcher_factory=_FakeFetcher)
     return w, posted, cfg
 
@@ -991,15 +991,15 @@ def test_stream_worker_rebuilds_fetcher_when_settings_change(tmp_path):
 def test_library_mode_auto_uses_library_only_when_it_has_images(tmp_path):
     lib = tmp_path / "lib"
     lib.mkdir()
-    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(lib), "stream_cache_dir": str(tmp_path / "cache")}
+    cfg = {**wallwalker.DEFAULTS, "wallpaper_dir": str(lib), "stream_cache_dir": str(tmp_path / "cache")}
     assert cfg["library_mode"] == "auto"
-    assert host_app.library_mode(cfg) == "stream"                    # empty library: stream
-    assert host_app.wallpaper_dir(cfg) == tmp_path / "cache"
+    assert wallwalker.library_mode(cfg) == "stream"                    # empty library: stream
+    assert wallwalker.wallpaper_dir(cfg) == tmp_path / "cache"
     (lib / "Card [S-1] 00000001.jpg").write_bytes(b"x")
-    assert host_app.library_mode(cfg) == "local"                     # has images: use them
-    assert host_app.wallpaper_dir(cfg) == lib
-    assert host_app.library_mode({**cfg, "library_mode": "stream"}) == "stream"   # explicit wins
-    assert host_app.library_mode({**cfg, "wallpaper_dir": str(tmp_path / "missing")}) == "stream"
+    assert wallwalker.library_mode(cfg) == "local"                     # has images: use them
+    assert wallwalker.wallpaper_dir(cfg) == lib
+    assert wallwalker.library_mode({**cfg, "library_mode": "stream"}) == "stream"   # explicit wins
+    assert wallwalker.library_mode({**cfg, "wallpaper_dir": str(tmp_path / "missing")}) == "stream"
 
 
 
@@ -1007,7 +1007,7 @@ def test_library_mode_auto_uses_library_only_when_it_has_images(tmp_path):
 
 def test_tray_update_items_appear_only_with_an_update(fake_pystray):
     state = _state()
-    items = _items(host_app.build_tray_icon(state))
+    items = _items(wallwalker.build_tray_icon(state))
     install = next(i for i in items if callable(i.text) and "Install update" in i.label)
     review = next(i for i in items if i.text == "What's new...")
     assert install.visible(None) is False and review.visible(None) is False
@@ -1030,7 +1030,7 @@ class _Upd:
 
 def _update_worker(upd):
     posted, state = [], {}
-    w = host_app.UpdateWorker(lambda: dict(host_app.DEFAULTS), posted.append, state, updater=upd)
+    w = wallwalker.UpdateWorker(lambda: dict(wallwalker.DEFAULTS), posted.append, state, updater=upd)
     return w, posted, state
 
 
@@ -1038,8 +1038,8 @@ def test_install_installs_packages_first_then_restarts(monkeypatch):
     import updater
     order = []
     monkeypatch.setattr(updater, "install_packages", lambda repo: order.append("pip"))
-    monkeypatch.setattr(host_app, "validate_code", lambda: (order.append("validate"), (True, ""))[1])
-    w, posted, state = _update_worker(_Upd(changed=["host_app.py", "requirements-host.txt"]))
+    monkeypatch.setattr(wallwalker, "validate_code", lambda: (order.append("validate"), (True, ""))[1])
+    w, posted, state = _update_worker(_Upd(changed=["wallwalker.py", "requirements-host.txt"]))
     w._install({"label": "v1.1.0"})
     assert order == ["pip", "validate"]                 # packages before the import check
     assert posted[-1] == ("restart", "update v1.1.0 installed")
@@ -1049,15 +1049,15 @@ def test_install_installs_packages_first_then_restarts(monkeypatch):
 def test_install_skips_pip_when_requirements_unchanged(monkeypatch):
     import updater
     monkeypatch.setattr(updater, "install_packages", lambda repo: pytest.fail("pip not needed"))
-    monkeypatch.setattr(host_app, "validate_code", lambda: (True, ""))
-    w, posted, _ = _update_worker(_Upd(changed=["host_app.py"]))
+    monkeypatch.setattr(wallwalker, "validate_code", lambda: (True, ""))
+    w, posted, _ = _update_worker(_Upd(changed=["wallwalker.py"]))
     w._install({"label": "x"})
     assert posted[-1][0] == "restart"
 
 
 def test_failed_install_keeps_running_and_says_why(monkeypatch):
-    monkeypatch.setattr(host_app, "validate_code", lambda: (False, "ModuleNotFoundError: nope"))
-    w, posted, state = _update_worker(_Upd(changed=["host_app.py"]))
+    monkeypatch.setattr(wallwalker, "validate_code", lambda: (False, "ModuleNotFoundError: nope"))
+    w, posted, state = _update_worker(_Upd(changed=["wallwalker.py"]))
     w._install({"label": "x"})
     assert posted[-1][0] == "notify" and "doesn't load" in posted[-1][1]
     assert state["updating"] is False and not any(p[0] == "restart" for p in posted)
@@ -1088,17 +1088,17 @@ def _mon(left, width=1920, height=1080, primary=False, top=0):
 def test_match_monitors_by_geometry():
     old = [_mon(0, primary=True), _mon(1920)]
     new = [_mon(1920, primary=True), _mon(-2560, width=2560, height=1440), _mon(0)]
-    pairs, removed, added = host_app.match_monitors(old, new)
+    pairs, removed, added = wallwalker.match_monitors(old, new)
     assert sorted(pairs) == [(0, 2), (1, 0)]  # primary flag isn't part of identity
     assert removed == [] and added == [1]
     # Resolution change: same place, different size = remove + add.
-    pairs, removed, added = host_app.match_monitors([_mon(0)], [_mon(0, width=2560, height=1440)])
+    pairs, removed, added = wallwalker.match_monitors([_mon(0)], [_mon(0, width=2560, height=1440)])
     assert (pairs, removed, added) == ([], [0], [0])
 
 
 def test_layout_watcher_waits_for_a_stable_layout():
     clock = {"t": 0.0}
-    w = host_app.LayoutWatcher([_mon(0, primary=True), _mon(1920)], settle_seconds=3, clock=lambda: clock["t"])
+    w = wallwalker.LayoutWatcher([_mon(0, primary=True), _mon(1920)], settle_seconds=3, clock=lambda: clock["t"])
     assert w.poll([_mon(0, primary=True), _mon(1920)]) is None   # unchanged
     assert w.poll([]) is None                                    # never act on "no monitors"
     one = [_mon(0, primary=True)]
@@ -1125,7 +1125,7 @@ def test_layout_watcher_waits_for_a_stable_layout():
 def test_layout_watcher_ignores_a_blip_that_returns():
     clock = {"t": 0.0}
     layout = [_mon(0, primary=True), _mon(1920)]
-    w = host_app.LayoutWatcher(layout, settle_seconds=3, clock=lambda: clock["t"])
+    w = wallwalker.LayoutWatcher(layout, settle_seconds=3, clock=lambda: clock["t"])
     w.poll([_mon(0, primary=True)])
     clock["t"] = 2
     assert w.poll(layout) is None
@@ -1143,7 +1143,7 @@ def test_pin_health():
 
     ok, dead, loose, never = W(True, 1, True), W(False, 1, True), W(True, 1, False), W(True, None, False)
     asked = []
-    result = host_app.pin_health([ok, dead, loose, never], lambda w: asked.append(w) or w.pinned)
+    result = wallwalker.pin_health([ok, dead, loose, never], lambda w: asked.append(w) or w.pinned)
     assert result == ([dead], [loose])
     assert never not in asked and dead not in asked
 
@@ -1188,7 +1188,7 @@ def test_rotator_place_restores_a_card(tmp_path):
 
 
 def test_stream_worker_update_monitors():
-    w = host_app.StreamWorker(lambda: host_app.DEFAULTS, [_mon(0, primary=True)], lambda: [], lambda a: None)
+    w = wallwalker.StreamWorker(lambda: wallwalker.DEFAULTS, [_mon(0, primary=True)], lambda: [], lambda a: None)
     w.update_monitors([_mon(0, primary=True), _mon(1920, width=3840, height=2160)])
     assert w.monitor_count == 2
 
@@ -1197,15 +1197,15 @@ def test_stream_worker_update_monitors():
 
 def test_taskbar_insets_from_work_area():
     mon = {**_mon(1920), "work": {"left": 1920, "top": 0, "right": 3840, "bottom": 1032}}
-    assert host_app.taskbar_insets(mon, host_app.DEFAULTS) == (0, 0, 0, 48)
+    assert wallwalker.taskbar_insets(mon, wallwalker.DEFAULTS) == (0, 0, 0, 48)
     left_bar = {**_mon(0), "work": {"left": 60, "top": 0, "right": 1920, "bottom": 1080}}
-    assert host_app.taskbar_insets(left_bar, host_app.DEFAULTS) == (60, 0, 0, 0)
-    assert host_app.taskbar_insets(mon, {**host_app.DEFAULTS, "overlay_avoid_taskbar": False}) == (0, 0, 0, 0)
-    assert host_app.taskbar_insets(_mon(0), host_app.DEFAULTS) == (0, 0, 0, 0)   # no work area known
+    assert wallwalker.taskbar_insets(left_bar, wallwalker.DEFAULTS) == (60, 0, 0, 0)
+    assert wallwalker.taskbar_insets(mon, {**wallwalker.DEFAULTS, "overlay_avoid_taskbar": False}) == (0, 0, 0, 0)
+    assert wallwalker.taskbar_insets(_mon(0), wallwalker.DEFAULTS) == (0, 0, 0, 0)   # no work area known
 
 
 def test_appearance_style_maps_config_keys():
-    style = host_app.appearance_style({**host_app.DEFAULTS, "overlay_mana_corner": "bottom-left", "overlay_scale": 1.5})
+    style = wallwalker.appearance_style({**wallwalker.DEFAULTS, "overlay_mana_corner": "bottom-left", "overlay_scale": 1.5})
     assert style["mana_corner"] == "bottom-left" and style["scale"] == 1.5 and "avoid_taskbar" not in style
     assert set(style) <= set(__import__("mtg_wallpapers").OVERLAY_DEFAULTS)
 
@@ -1215,41 +1215,41 @@ def test_render_for_screen_composes_new_files_and_letterboxes_old_ones(tmp_path)
 
     old = tmp_path / "old.jpg"
     Image.new("RGB", (1920, 1080), (90, 90, 90)).save(old)              # burned-in render, no info
-    out = host_app.render_for_screen(old, _mon(0, width=1920, height=1080), host_app.DEFAULTS)
+    out = wallwalker.render_for_screen(old, _mon(0, width=1920, height=1080), wallwalker.DEFAULTS)
     assert out.size == (1920, 1080) and out.getpixel((960, 540))[0] in range(85, 96)
     new = tmp_path / "new.jpg"
     Image.new("RGB", (600, 400), (200, 30, 30)).save(new, comment=mtg_wallpapers.encode_card_info(
         {"schema": mtg_wallpapers.RENDER_SCHEMA, "name": ""}))
-    out = host_app.render_for_screen(new, _mon(0, width=1280, height=720),
-                                     {**host_app.DEFAULTS, "overlay_background": "black"})
+    out = wallwalker.render_for_screen(new, _mon(0, width=1280, height=720),
+                                     {**wallwalker.DEFAULTS, "overlay_background": "black"})
     assert out.size == (1280, 720) and out.getpixel((2, 360)) == (0, 0, 0)
 
 
 def test_save_config_values_keeps_other_settings(tmp_path, monkeypatch):
     cfg_path = tmp_path / "host_config.json"
     cfg_path.write_text('{"interval_seconds": 30, "overlay_scale": 1.0}', encoding="utf-8")
-    monkeypatch.setattr(host_app, "CONFIG_PATH", cfg_path)
-    host_app.save_config_values({"overlay_scale": 1.25, "overlay_name": False}, host_app.DEFAULTS)
+    monkeypatch.setattr(wallwalker, "CONFIG_PATH", cfg_path)
+    wallwalker.save_config_values({"overlay_scale": 1.25, "overlay_name": False}, wallwalker.DEFAULTS)
     assert json.loads(cfg_path.read_text()) == {"interval_seconds": 30, "overlay_scale": 1.25, "overlay_name": False}
 
 
 def test_requests_in_the_same_clock_tick_are_all_kept_in_order(tmp_path, monkeypatch):
     # Windows' clock can return the same time for back-to-back calls;
     # requests used to be named by time alone, so one replaced the other.
-    monkeypatch.setattr(host_app, "REQUESTS_DIR", tmp_path / "requests")
-    monkeypatch.setattr(host_app.time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    monkeypatch.setattr(wallwalker, "REQUESTS_DIR", tmp_path / "requests")
+    monkeypatch.setattr(wallwalker.time, "time_ns", lambda: 1_700_000_000_000_000_000)
     for i in range(12):
-        host_app.write_request({"action": "show", "card": f"Card {i}"})
-    assert [r["card"] for r in host_app.take_requests()] == [f"Card {i}" for i in range(12)]
+        wallwalker.write_request({"action": "show", "card": f"Card {i}"})
+    assert [r["card"] for r in wallwalker.take_requests()] == [f"Card {i}" for i in range(12)]
 
 
 def test_exit_watchdog_forces_exit_and_logs_stacks(tmp_path, monkeypatch):
-    log_file = tmp_path / "host_app.log"
-    monkeypatch.setattr(host_app, "LOG_PATH", log_file)
+    log_file = tmp_path / "wallwalker.log"
+    monkeypatch.setattr(wallwalker, "LOG_PATH", log_file)
     exited = threading.Event()
     codes = []
-    monkeypatch.setattr(host_app, "hard_exit", lambda code: (codes.append(code), exited.set()))
-    host_app.start_exit_watchdog(timeout=0.05)
+    monkeypatch.setattr(wallwalker, "hard_exit", lambda code: (codes.append(code), exited.set()))
+    wallwalker.start_exit_watchdog(timeout=0.05)
     assert exited.wait(5)
     assert codes == [1]
     assert "exit_watchdog" in log_file.read_text() or "Thread" in log_file.read_text()   # stacks were dumped
@@ -1269,7 +1269,7 @@ def test_library_refresh_parses_progress_and_summary(tmp_path):
         encoding="utf-8")
     done = []
     finished = threading.Event()
-    lib = host_app.LibraryRefresh(lambda code, summary: (done.append((code, summary)), finished.set()),
+    lib = wallwalker.LibraryRefresh(lambda code, summary: (done.append((code, summary)), finished.set()),
                                   command=[sys.executable, "-u", str(script)])
     assert lib.start()
     assert not lib.start()          # one at a time
@@ -1283,7 +1283,7 @@ def test_library_refresh_stop(tmp_path):
     script = tmp_path / "slow.py"
     script.write_text("import time\nprint('[  1%] 1/100', end='\\r', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
     finished = threading.Event()
-    lib = host_app.LibraryRefresh(lambda code, summary: finished.set(), command=[sys.executable, "-u", str(script)])
+    lib = wallwalker.LibraryRefresh(lambda code, summary: finished.set(), command=[sys.executable, "-u", str(script)])
     lib.start()
     time.sleep(0.5)
     assert lib.running
@@ -1292,7 +1292,7 @@ def test_library_refresh_stop(tmp_path):
 
 
 def test_host_settle_needs_the_same_layer_twice():
-    settle = host_app.HostSettle()
+    settle = wallwalker.HostSettle()
     assert not settle.ready(None)
     assert not settle.ready(0x10)      # first sighting
     assert not settle.ready(0x20)      # Explorer replaced it: start over
@@ -1313,22 +1313,22 @@ class _WideWin(_Win):
 
 
 def test_cards_for_monitor_shape():
-    cfg = host_app.DEFAULTS
-    assert host_app.cards_for(_mon(0, 1920, 1080), cfg) == 1
-    assert host_app.cards_for(_mon(0, 3440, 1440), cfg) == 2       # 21:9
-    assert host_app.cards_for(_mon(0, 5120, 1440), cfg) == 3       # 32:9
-    assert host_app.cards_for(_mon(0, 1080, 1920), cfg) == 1       # portrait
-    assert host_app.cards_for(_mon(0, 1920, 1080), {**cfg, "overlay_cards": "3"}) == 3
-    assert host_app.cards_for(_mon(0, 5120, 1440), {**cfg, "overlay_cards": "1"}) == 1
+    cfg = wallwalker.DEFAULTS
+    assert wallwalker.cards_for(_mon(0, 1920, 1080), cfg) == 1
+    assert wallwalker.cards_for(_mon(0, 3440, 1440), cfg) == 2       # 21:9
+    assert wallwalker.cards_for(_mon(0, 5120, 1440), cfg) == 3       # 32:9
+    assert wallwalker.cards_for(_mon(0, 1080, 1920), cfg) == 1       # portrait
+    assert wallwalker.cards_for(_mon(0, 1920, 1080), {**cfg, "overlay_cards": "3"}) == 3
+    assert wallwalker.cards_for(_mon(0, 5120, 1440), {**cfg, "overlay_cards": "1"}) == 1
 
 
 def test_ultrawide_gets_distinct_companions(tmp_path):
     names = [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(12)]
     d = _library_dir(tmp_path, names)
-    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d)}
+    cfg = {**wallwalker.DEFAULTS, "wallpaper_dir": str(d)}
     wide, normal = _WideWin(0, 0, 3), _Win(1, 5120)
     sched = _Sched()
-    rot = host_app.Rotator([wide, normal], get_cfg=lambda: cfg, is_paused=lambda: False,
+    rot = wallwalker.Rotator([wide, normal], get_cfg=lambda: cfg, is_paused=lambda: False,
                            after=sched.after, cancel=sched.cancel)
     for _ in range(5):
         rot.skip()
@@ -1339,10 +1339,10 @@ def test_ultrawide_gets_distinct_companions(tmp_path):
 
 def test_ultrawide_double_faced_card_shows_both_faces_on_one_screen(tmp_path):
     d = _library_dir(tmp_path, [FRONT, BACK])
-    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d), "shuffle": False}
+    cfg = {**wallwalker.DEFAULTS, "wallpaper_dir": str(d), "shuffle": False}
     wide = _WideWin(0, 0, 2)
     sched = _Sched()
-    rot = host_app.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
+    rot = wallwalker.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
                            after=sched.after, cancel=sched.cancel)
     for _ in range(3):
         rot.skip()
@@ -1352,10 +1352,10 @@ def test_ultrawide_double_faced_card_shows_both_faces_on_one_screen(tmp_path):
 def test_redraw_adds_and_drops_companions_keeping_the_main_card(tmp_path):
     names = [f"Card{i} [S-{i}] {i:08x}.jpg" for i in range(8)]
     d = _library_dir(tmp_path, names)
-    cfg = {**host_app.DEFAULTS, "wallpaper_dir": str(d)}
+    cfg = {**wallwalker.DEFAULTS, "wallpaper_dir": str(d)}
     wide = _WideWin(0, 0, 2)
     sched = _Sched()
-    rot = host_app.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
+    rot = wallwalker.Rotator([wide], get_cfg=lambda: cfg, is_paused=lambda: False,
                            after=sched.after, cancel=sched.cancel)
     rot.skip()
     main, first = wide.shown[-1], wide.companions[-1]
@@ -1389,7 +1389,7 @@ def test_render_screen_ultrawide(tmp_path):
             {"schema": mtg_wallpapers.RENDER_SCHEMA, "name": ""}))
         paths.append(p)
     mon = _mon(0, 5120, 1440)
-    img, box = host_app.render_screen(paths[0], mon, {**host_app.DEFAULTS, "overlay_background": "black"}, paths[1:])
+    img, box = wallwalker.render_screen(paths[0], mon, {**wallwalker.DEFAULTS, "overlay_background": "black"}, paths[1:])
     assert img.size == (5120, 1440)
     cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     assert img.getpixel((cx, cy))[0] > 150                          # main (red) in the middle
@@ -1399,41 +1399,41 @@ def test_render_screen_ultrawide(tmp_path):
 def test_library_refresh_due():
     day = 86400
     now = 100 * day
-    assert host_app.library_refresh_due(now, 7, None, None)                    # never refreshed
-    assert not host_app.library_refresh_due(now, 7, now - 3 * day, None)       # refreshed 3 days ago
-    assert host_app.library_refresh_due(now, 7, now - 8 * day, now - 8 * day)  # a week+ ago (PC was off: catches up)
-    assert not host_app.library_refresh_due(now, 0, None, None)                # turned off
+    assert wallwalker.library_refresh_due(now, 7, None, None)                    # never refreshed
+    assert not wallwalker.library_refresh_due(now, 7, now - 3 * day, None)       # refreshed 3 days ago
+    assert wallwalker.library_refresh_due(now, 7, now - 8 * day, now - 8 * day)  # a week+ ago (PC was off: catches up)
+    assert not wallwalker.library_refresh_due(now, 0, None, None)                # turned off
     # Failed an hour ago: wait; failed 7 hours ago: try again.
-    assert not host_app.library_refresh_due(now, 7, now - 10 * day, now - 3600)
-    assert host_app.library_refresh_due(now, 7, now - 10 * day, now - 7 * 3600)
+    assert not wallwalker.library_refresh_due(now, 7, now - 10 * day, now - 3600)
+    assert wallwalker.library_refresh_due(now, 7, now - 10 * day, now - 7 * 3600)
     # Running/started a minute ago after a success last week: don't start a second one.
-    assert not host_app.library_refresh_due(now, 7, now - 8 * day, now - 60)
+    assert not wallwalker.library_refresh_due(now, 7, now - 8 * day, now - 60)
 
 
 def test_host_state_round_trip(tmp_path, monkeypatch):
-    monkeypatch.setattr(host_app, "STATE_PATH", tmp_path / "host_state.json")
-    assert host_app.load_host_state() == {}
-    host_app.save_host_state({"library_refresh_ok": 123.0})
-    assert host_app.load_host_state() == {"library_refresh_ok": 123.0}
+    monkeypatch.setattr(wallwalker, "STATE_PATH", tmp_path / "host_state.json")
+    assert wallwalker.load_host_state() == {}
+    wallwalker.save_host_state({"library_refresh_ok": 123.0})
+    assert wallwalker.load_host_state() == {"library_refresh_ok": 123.0}
     (tmp_path / "host_state.json").write_text("not json", encoding="utf-8")
-    assert host_app.load_host_state() == {}
+    assert wallwalker.load_host_state() == {}
 
 
 
 def test_current_cards_labels_and_scryfall_links(tmp_path):
     one = types.SimpleNamespace(current_path=Path("Lightning Bolt [M10-146] aabbccdd.jpg"))
     two = types.SimpleNamespace(current_path=Path("Delver of Secrets [ISD-51] face1 11223344.jpg"))
-    assert host_app.current_card_label({"windows": [one]}, 0) == "Lightning Bolt"
-    assert host_app.current_card_label({"windows": [one, two]}, 1) == "Monitor 2: Delver of Secrets"
-    assert host_app.current_card_label({"windows": [one]}, 2) == ""
-    assert host_app.scryfall_url(one.current_path) == "https://scryfall.com/card/m10/146"
-    assert host_app.scryfall_url(Path("Larder Zombie [PAL05-4] a7c0dcac.jpg")) == "https://scryfall.com/card/pal05/4"
-    assert host_app.card_id(two.current_path) == "11223344"
+    assert wallwalker.current_card_label({"windows": [one]}, 0) == "Lightning Bolt"
+    assert wallwalker.current_card_label({"windows": [one, two]}, 1) == "Monitor 2: Delver of Secrets"
+    assert wallwalker.current_card_label({"windows": [one]}, 2) == ""
+    assert wallwalker.scryfall_url(one.current_path) == "https://scryfall.com/card/m10/146"
+    assert wallwalker.scryfall_url(Path("Larder Zombie [PAL05-4] a7c0dcac.jpg")) == "https://scryfall.com/card/pal05/4"
+    assert wallwalker.card_id(two.current_path) == "11223344"
 
 
 def test_blocked_cards_leave_the_library(tmp_path):
     d = _library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg"])
-    lib = host_app.Library()
+    lib = wallwalker.Library()
     lib.refresh(d)
     assert len(lib.files) == 3
     lib.set_blocked(["11223344"])               # Delver: both faces go
@@ -1447,7 +1447,7 @@ def test_blocked_cards_leave_the_library(tmp_path):
 
 def test_card_filter_limits_the_library(tmp_path):
     d = _library_dir(tmp_path, [FRONT, BACK, "Lightning Bolt [M10-146] aabbccdd.jpg", "Shock [M21-159] 99999999.jpg"])
-    lib = host_app.Library()
+    lib = wallwalker.Library()
     lib.set_allowed({"aabbccdd", "99999999"})
     lib.set_blocked(["99999999"])                  # blocking still wins
     lib.refresh(d)
@@ -1455,3 +1455,16 @@ def test_card_filter_limits_the_library(tmp_path):
     lib.set_allowed(None)
     lib.refresh(d)
     assert len(lib.files) == 3
+
+
+def test_path_with_appends_once():
+    assert wallwalker.path_with(r"C:\Windows;C:\Tools", r"C:\Apps\Wallwalker") == r"C:\Windows;C:\Tools;C:\Apps\Wallwalker"
+    assert wallwalker.path_with(r"C:\Windows;c:\apps\wallwalker\\", r"C:\Apps\Wallwalker") is None
+    assert wallwalker.path_with("", r"C:\Apps\Wallwalker") == r"C:\Apps\Wallwalker"
+
+
+def test_compat_launcher_and_command_shim_exist():
+    root = Path(wallwalker.__file__).parent
+    assert "wallwalker.py" in (root / "host_app.py").read_text()
+    shim = (root / "wallwalker.cmd").read_text()
+    assert "wallwalker.py" in shim and "%*" in shim

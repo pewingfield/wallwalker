@@ -64,7 +64,7 @@ THREADS = 8
 REQUEST_DELAY_MS = 60
 
 # Scryfall asks for a descriptive User-Agent.
-USER_AGENT = "mtg-wallpapers/1.0 (+https://github.com/pewingfield/mtg-wallpapers)"
+USER_AGENT = "wallwalker/1.0 (+https://github.com/pewingfield/wallwalker)"
 
 HEADERS = {
     "User-Agent": USER_AGENT,

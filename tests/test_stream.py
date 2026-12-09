@@ -73,7 +73,7 @@ def test_fetch_random_saves_art_with_card_info_and_library_filenames(tmp_path):
     info = mtg_wallpapers.read_card_info(paths[0])
     assert info["name"] == "Lightning Bolt" and info["schema"] == mtg_wallpapers.INFO_SCHEMA
     url, params, headers = api.calls[0]
-    assert headers["User-Agent"].startswith("mtg-wallpapers/") and "Accept" in headers   # Scryfall etiquette
+    assert headers["User-Agent"].startswith("wallwalker/") and "Accept" in headers   # Scryfall etiquette
 
 
 def test_fetch_random_skips_cards_the_library_would_skip(tmp_path):

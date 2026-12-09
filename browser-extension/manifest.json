@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "MTG Wallpapers - Follow Scryfall",
+  "name": "Wallwalker - Follow Scryfall",
   "version": "1.1.0",
-  "description": "Tells the MTG Wallpapers desktop host which Scryfall card your active tab is showing, so your wallpaper and RGB lighting can follow it.",
+  "description": "Tells Wallwalker which Scryfall card your active tab is showing, so your wallpaper and RGB lighting can follow it.",
   "background": {
     "service_worker": "background.js"
   },

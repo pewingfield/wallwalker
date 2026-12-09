@@ -95,7 +95,7 @@ class OpenRGBBackend:
     device OpenRGB detects - in practice the Corsair / Lian Li fan, RAM and
     case controllers.
 
-    launcher: optional callable that tries to start OpenRGB (host_app
+    launcher: optional callable that tries to start OpenRGB (wallwalker
     passes one that runs the "MTG Wallpapers OpenRGB" scheduled task from
     setup-openrgb.ps1) and returns whether it launched anything. Used
     only when nothing is listening yet.
@@ -298,9 +298,9 @@ class RazerChromaBackend:
     ENDPOINTS = ("keyboard", "mouse", "mousepad", "headset", "keypad", "chromalink")
 
     APP_INFO = {
-        "title": "MTG Wallpapers",
+        "title": "Wallwalker",
         "description": "Ambient color sync from the MTG wallpaper slideshow",
-        "author": {"name": "Phil Wingfield", "contact": "https://github.com/pewingfield/mtg-wallpapers"},
+        "author": {"name": "Phil Wingfield", "contact": "https://github.com/pewingfield/wallwalker"},
         "device_supported": list(ENDPOINTS),
         "category": "application",
     }
@@ -377,7 +377,7 @@ class RazerChromaBackend:
             return
         wait = self._ready_at - time.monotonic()
         if wait > 0:
-            time.sleep(wait)  # runs on host_app's RGB worker thread, never the UI thread
+            time.sleep(wait)  # runs on wallwalker's RGB worker thread, never the UI thread
         r, g, b = rgb
         color = r | (g << 8) | (b << 16)  # Chroma packs color as 0x00BBGGRR
         effect = {"effect": "CHROMA_STATIC", "param": {"color": color}}

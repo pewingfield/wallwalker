@@ -26,9 +26,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-REPO = "pewingfield/mtg-wallpapers"
+REPO = "pewingfield/wallwalker"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-USER_AGENT = f"mtg-wallpapers-updater (+https://github.com/{REPO})"
+USER_AGENT = f"wallwalker-updater (+https://github.com/{REPO})"
 
 # Never overwritten by a zip update: the user's settings, logs, transient
 # files and anything generated on this machine.
@@ -160,7 +160,7 @@ class ReleaseUpdater:
         changed = []
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = [n for n in zf.namelist() if not n.endswith("/")]
-            # Release zips have one top-level folder ("mtg-wallpapers/..."): strip it.
+            # Release zips have one top-level folder ("wallwalker/..."): strip it.
             tops = {n.split("/", 1)[0] for n in names}
             strip = len(tops) == 1 and all("/" in n for n in names)
             for name in names:

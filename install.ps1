@@ -1,4 +1,4 @@
-# MTG Wallpapers - one-shot installer. Safe to re-run: every step checks
+# Wallwalker - one-shot installer. Safe to re-run: every step checks
 # before it acts.
 #
 # Easiest: double-click install.bat (it runs this with -ExecutionPolicy
@@ -17,6 +17,7 @@
 #   6. Registers the at-logon host task (the app refreshes the library itself,
 #      weekly - the old separate refresh task is removed if present)
 #   7. Adds a Start Menu shortcut (to relaunch after quitting from the tray)
+#      and the `wallwalker` command (this folder on your user PATH)
 #   8. Offers to set up OpenRGB (fans/RAM/motherboard RGB) - setup-openrgb.ps1
 #   9. Starts the host
 #
@@ -27,7 +28,7 @@
 #   -SkipRender            Never offer to run mtg_wallpapers.py
 #   -NoStart               Don't launch the host at the end
 #   -SkipOpenRGB           Don't offer the OpenRGB setup
-#   -Uninstall             Stop the host, remove both tasks and the shortcut
+#   -Uninstall             Stop the host, remove its task, the shortcut and the PATH entry
 #                          (leaves your wallpapers, config and Python packages)
 
 param(
@@ -42,10 +43,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
-$hostTask = "MTG Wallpaper Host"
+$hostTask = "Wallwalker"
+# Names from before the rename to Wallwalker, removed when found.
+$oldHostTask = "MTG Wallpaper Host"
+$oldShortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "MTG Wallpapers.lnk"
 $updateTask = "MTG Wallpaper Update"
 $legacyTask = "MTG Wallpaper Server"
-$shortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "MTG Wallpapers.lnk"
+$shortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "Wallwalker.lnk"
 $configPath = Join-Path $here "host_config.json"
 $examplePath = Join-Path $here "host_config.example.json"
 $quitRequest = Join-Path $here "host_app.quit"
@@ -58,7 +62,7 @@ function Stop-RunningHost {
     # properly, handing the RGB devices back. A hard kill would leave
     # OpenRGB devices stuck on the last color, so it's only the fallback.
     $procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" |
-        Where-Object { $_.CommandLine -like "*host_app.py*" })
+        Where-Object { $_.CommandLine -like "*wallwalker.py*" -or $_.CommandLine -like "*host_app.py*" })
     if ($procs.Count -eq 0) { return }
     Write-Host "  Asking the running host to quit..."
     New-Item -ItemType File -Path $quitRequest -Force | Out-Null
@@ -88,11 +92,22 @@ if ($Uninstall) {
     Step "Uninstalling"
     Stop-RunningHost
     Remove-TaskIfPresent $hostTask
+    Remove-TaskIfPresent $oldHostTask
     Remove-TaskIfPresent $updateTask
     # Registered elevated by setup-openrgb.ps1, so removing it may need admin.
     try { Remove-TaskIfPresent "MTG Wallpapers OpenRGB" }
     catch { Write-Host "  Couldn't remove the 'MTG Wallpapers OpenRGB' task without admin - remove it in Task Scheduler (OpenRGB itself is left installed)." -ForegroundColor Yellow }
-    if (Test-Path $shortcutPath) { Remove-Item $shortcutPath; Write-Host "  Removed Start Menu shortcut" }
+    foreach ($lnkPath in @($shortcutPath, $oldShortcutPath)) {
+        if (Test-Path $lnkPath) { Remove-Item $lnkPath; Write-Host "  Removed Start Menu shortcut" }
+    }
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($userPath) {
+        $kept = @($userPath -split ";" | Where-Object { $_ -and ($_.TrimEnd("\") -ne $here.TrimEnd("\")) })
+        if ($kept.Count -ne @($userPath -split ";" | Where-Object { $_ }).Count) {
+            [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), "User")
+            Write-Host "  Removed this folder from your PATH (the wallwalker command)"
+        }
+    }
 
     # What this project downloaded or generated on this machine. The full
     # library (if any) is asked about separately - it can take hours to rebuild.
@@ -297,7 +312,7 @@ if ($Lightweight -or $quickStart -or ($cfg.library_mode -eq "stream" -and -not $
                 Push-Location $here
                 try { & $python (Join-Path $here "mtg_wallpapers.py") } finally { Pop-Location }
             } else {
-                Write-Host "  Skipped - MTG Wallpapers starts downloading it a few minutes after it starts (progress: tray > Tools)."
+                Write-Host "  Skipped - Wallwalker starts downloading it a few minutes after it starts (progress: tray > Tools)."
             }
         }
     }
@@ -316,6 +331,7 @@ Stop-RunningHost
 # The app refreshes the full library itself now (weekly, from the tray app),
 # so the separate refresh task from older versions would only run it twice.
 Remove-TaskIfPresent $updateTask
+Remove-TaskIfPresent $oldHostTask
 & (Join-Path $here "register-host-task.ps1") 6>$null | Out-Null
 Write-Host "  $hostTask - starts the slideshow + tray icon at logon"
 
@@ -326,17 +342,23 @@ Push-Location $here
 try {
     # The planeswalker symbol from the Mana font (cached by the renderer,
     # downloaded if not), black or white to match the Windows theme.
-    & $python -c "import host_app as h; h.planeswalker_icon_image(256, light_background=h.taskbar_is_light()).save(r'$iconPath', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+    & $python -c "import wallwalker as h; h.planeswalker_icon_image(256, light_background=h.taskbar_is_light()).save(r'$iconPath', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 } finally { Pop-Location }
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($shortcutPath)
 $lnk.TargetPath = $pythonw
-$lnk.Arguments = "`"$(Join-Path $here 'host_app.py')`""
+$lnk.Arguments = "`"$(Join-Path $here 'wallwalker.py')`""
 $lnk.WorkingDirectory = $here
-$lnk.Description = "MTG card-art wallpaper slideshow + RGB sync"
+$lnk.Description = "Wallwalker - Magic card art on every desktop, plus RGB sync"
 if (Test-Path $iconPath) { $lnk.IconLocation = $iconPath }
 $lnk.Save()
 Write-Host "  $shortcutPath"
+if (Test-Path $oldShortcutPath) { Remove-Item $oldShortcutPath }
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if (-not (@($userPath -split ";") | Where-Object { $_ -and ($_.TrimEnd("\") -eq $here.TrimEnd("\")) })) {
+    [Environment]::SetEnvironmentVariable("Path", ((@($userPath -split ";") + $here | Where-Object { $_ }) -join ";"), "User")
+}
+Write-Host "  The wallwalker command (e.g. 'wallwalker skip') works in new terminals"
 
 # --- 8. OpenRGB -------------------------------------------------------------
 if (-not $SkipOpenRGB -and -not (Get-ScheduledTask -TaskName "MTG Wallpapers OpenRGB" -ErrorAction SilentlyContinue)) {
@@ -361,6 +383,7 @@ if (-not $NoStart) {
 Write-Host ""
 Write-Host "Done." -ForegroundColor Green
 Write-Host "  Right-click the tray icon for RGB sync, pause, skip, config, logs and Quit."
+Write-Host "  From a terminal: wallwalker skip | resume | find <name> | show <name>"
 Write-Host "  RGB sync needs OpenRGB running with its SDK server on (Settings -> SDK Server) for"
 Write-Host "  Corsair/Lian Li, and Synapse 3 with Chroma Connect on for Razer."
 Write-Host "  To uninstall: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall"

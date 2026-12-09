@@ -1,5 +1,5 @@
 @echo off
-REM Launch the standalone wallpaper host using pythonw so no console
+REM Launch Wallwalker using pythonw so no console
 REM window appears at login.
 
 setlocal
@@ -7,25 +7,25 @@ cd /d "%~dp0"
 
 where pythonw >nul 2>nul
 if %errorlevel% equ 0 (
-    start "" pythonw host_app.py
+    start "" pythonw wallwalker.py
     goto :end
 )
 
 where pyw >nul 2>nul
 if %errorlevel% equ 0 (
-    start "" pyw host_app.py
+    start "" pyw wallwalker.py
     goto :end
 )
 
 where py >nul 2>nul
 if %errorlevel% equ 0 (
-    start "" /min py -3 host_app.py
+    start "" /min py -3 wallwalker.py
     goto :end
 )
 
 where python >nul 2>nul
 if %errorlevel% equ 0 (
-    start "" /min python host_app.py
+    start "" /min python wallwalker.py
     goto :end
 )
 

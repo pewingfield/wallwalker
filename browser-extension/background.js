@@ -1,13 +1,13 @@
-// MTG Wallpapers - Follow Scryfall
+// Wallwalker - Follow Scryfall
 //
 // Watches only the active tab of the focused browser window. When it's a
 // Scryfall card page (https://scryfall.com/card/<set>/<number>/...), the
-// set code and collector number are sent to the MTG Wallpapers host on
+// set code and collector number are sent to Wallwalker on
 // this computer (127.0.0.1); when you move off Scryfall card pages, it
 // says so. Nothing else is sent, and the extension can only see the URLs
 // of scryfall.com tabs (its host_permissions) - not any other site.
 
-// Tried in order; must match host_app.py's DEFAULTS["scryfall_ports"].
+// Tried in order; must match wallwalker.py's DEFAULTS["scryfall_ports"].
 // Several, because Windows reserves port ranges (Hyper-V/WSL/Docker) that
 // differ per machine, so the host may not get the first one.
 const PORTS = [8766, 18766, 28766, 38766];

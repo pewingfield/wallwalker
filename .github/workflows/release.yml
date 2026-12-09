@@ -32,8 +32,8 @@ jobs:
             echo "VERSION file ($(cat VERSION)) doesn't match tag $GITHUB_REF_NAME"; exit 1; }
       - name: Build zip
         # .gitattributes export-ignore keeps tests/, tools/ and .github/ out.
-        run: git archive --format=zip --prefix=mtg-wallpapers/ -o "mtg-wallpapers-$GITHUB_REF_NAME.zip" "$GITHUB_REF_NAME"
+        run: git archive --format=zip --prefix=wallwalker/ -o "wallwalker-$GITHUB_REF_NAME.zip" "$GITHUB_REF_NAME"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "mtg-wallpapers-$GITHUB_REF_NAME.zip" --title "MTG Wallpapers $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" "wallwalker-$GITHUB_REF_NAME.zip" --title "Wallwalker $GITHUB_REF_NAME" --generate-notes

@@ -41,7 +41,7 @@ PALETTES = {
         "W": ((226, 222, 205), (244, 241, 230)), "U": ((22, 103, 178), (205, 222, 238)),
         "B": ((38, 36, 34), (205, 200, 196)), "R": ((205, 64, 38), (242, 216, 200)),
         "G": ((14, 110, 62), (204, 222, 206)), "gold": ((198, 168, 91), (243, 228, 180)),
-        "artifact": ((168, 176, 184), (226, 231, 236)), "land": ((104, 80, 58), (232, 216, 194)),
+        "artifact": ((172, 184, 194), (226, 231, 236)), "land": ((104, 80, 58), (232, 216, 194)),
         "vehicle": ((150, 92, 56), (232, 210, 188)),
     },
     "m2003": {
@@ -364,9 +364,24 @@ def _apply_motif(img, kind, base, seed):
     elif kind == "gold":  # metallic sparkle
         img = _shade(img, _ridges(_rough(size, 20, seed + 3), 10), light, 0.4)
         img = _shade(img, _speckle(size, 0.975), (255, 248, 214), 0.7)
-    elif kind in ("artifact", "vehicle"):  # brushed metal
-        img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, v - 128) * 2), light, 0.35)
-        img = _shade(img, _streaks(size, sigma=80).point(lambda v: max(0, 128 - v) * 2), dark, 0.25)
+    elif kind in ("artifact", "vehicle"):  # scratched silver (as on 2015-era artifact frames)
+        img = _shade(img, _streaks(size, horizontal=False, sigma=60).point(lambda v: max(0, v - 128) * 2), light, 0.3)
+        img = _shade(img, _noise(size, 30, seed + 13).point(lambda v: max(0, v - 130) * 2), (240, 246, 250), 0.5)
+        img = _shade(img, _noise(size, 18, seed + 14).point(lambda v: max(0, 120 - v) * 2), dark, 0.3)
+        img = _shade(img, _speckle(size, 0.96), (255, 255, 255), 0.45)
+        img = _shade(img, _speckle(size, 0.975).filter(ImageFilter.GaussianBlur(0.6)), dark, 0.35)
+        # Long thin diagonal scratches.
+        rnd = random.Random(seed + 12)
+        lines = Image.new("L", size, 0)
+        dl = ImageDraw.Draw(lines)
+        w, h = size
+        for _ in range(max(4, w * h // 6000)):
+            x, y = rnd.uniform(-w * 0.2, w), rnd.uniform(0, h)
+            length = rnd.uniform(0.1, 0.5) * max(w, h) * 0.4
+            angle = math.radians(rnd.choice((-1, 1)) * rnd.uniform(15, 40))
+            dl.line((x, y, x + length * math.cos(angle), y + length * math.sin(angle)),
+                    fill=rnd.randrange(120, 255), width=max(1, min(w, h) // 90))
+        img = _shade(img, lines.filter(ImageFilter.GaussianBlur(0.5)), tuple(int(c * 0.6) for c in dark), 0.7)
     elif kind == "land":  # earth and stone: dark rock flecked with pale veins
         img = _shade(img, _noise(size, 12, seed + 6).point(lambda v: max(0, v - 120) * 2), dark, 0.45)
         veins = _ridges(_rough(size, 40, seed + 8), 16)
@@ -561,9 +576,6 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     frame_radius = round(b * (0.9 if style in ("modern", "m2003", "future") else 0.5))
     out.paste(tex, inner[:2], _rounded_mask(tex.size, frame_radius))
     accent_color = _accent(style, accent) if accent else None
-    if accent_color:   # colored artifact: a band of the card's color around the frame's edge
-        ImageDraw.Draw(out).rounded_rectangle(inner, frame_radius, outline=accent_color + (255,),
-                                              width=max(3, b // 3))
     if style == "classic":
         _bevel(out, (inner[0], inner[1], inner[2] - 1, inner[3] - 1), max(1, b // 6))
 
@@ -953,22 +965,6 @@ def draw_side_borders(art, info, style, size, split_colors=False, show_mana=True
             ch = round(ay * 0.8)
             cw = min(W // 2, ch * 3)
             canvas = draw_crown(canvas, ((W - cw) // 2, 0, (W + cw) // 2, ch), *PALETTES[style][first])
-    if accent_color:
-        # The colored band that runs around a colored artifact's frame edge,
-        # at the outer edges of the bars (inside the card's border, if any).
-        band = max(4, min(W, H) // 90)
-        d = ImageDraw.Draw(canvas)
-        dark = tuple(int(c * 0.45) for c in accent_color)
-        o = border_w
-        a_left, a_right = (_accent(style, k) for k in accent_sides(accent))
-        if ax > 0:
-            for x0, color in ((o, a_left), (W - o - band, a_right)):
-                d.rectangle((x0, 0, x0 + band - 1, H), fill=color)
-            d.line((o + band, 0, o + band, H), fill=dark, width=max(1, band // 6))
-            d.line((W - o - band - 1, 0, W - o - band - 1, H), fill=dark, width=max(1, band // 6))
-        if ay > 0:
-            for y0, color in ((o, a_left), (H - o - band, a_right)):
-                d.rectangle((0, y0, W, y0 + band - 1), fill=color)
     if style == "future":
         canvas = future_arc_pips(canvas, (ax, ay, ax + aw, ay + ah), info, PALETTES[style][first][0], show_mana)
     return canvas

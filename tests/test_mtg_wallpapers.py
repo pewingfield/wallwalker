@@ -300,14 +300,18 @@ def test_future_sight_mana_goes_around_the_arc_not_in_a_corner(layout, size):
     assert diff[3] < size[1] * 0.75                               # ...and not in the top-right corner
 
 
-def test_colored_artifact_shows_its_color_bands():
+def test_colored_artifact_color_hugs_the_art():
+    # As printed: the frame is artifact grey, the card's color is the line
+    # around the art - nothing colored at the screen's outer edge.
     art = Image.new("RGB", (626, 457), (128, 128, 128))
     info = {"name": "", "colors": ["U"], "type_line": "Artifact", "frame": "2015"}
     out = mtg_wallpapers.compose_wallpaper(art, (1920, 1080), info, {"frame": "modern", "frame_layout": "sides"})
-    edge = out.getpixel((3, 540))                      # the band at the screen's outer edge
-    assert edge[2] > edge[0] + 80                      # blue, on the grey artifact frame
-    inner = out.getpixel((60, 540))
-    assert max(inner) - min(inner) < 40                # the bar itself stays artifact grey
+    ax = (1920 - round(626 * 1080 / 457)) // 2
+    trim = out.getpixel((ax - 12, 540))                # just outside the art
+    assert trim[2] > trim[0] + 80                      # blue
+    for x in (3, 60):                                  # the bar, out to the screen edge, stays grey
+        px = out.getpixel((x, 540))
+        assert max(px) - min(px) < 40
 
 
 def test_mana_token_parsing():

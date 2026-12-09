@@ -437,32 +437,6 @@ def test_variant_side_borders_render(effects, size):
     assert img.tobytes() != plain.tobytes()   # the variant shows
 
 
-@pytest.mark.parametrize("type_line,layout,kind", [
-    ("Legendary Planeswalker — Ajani", "normal", "planeswalker"),
-    ("Enchantment — Saga", "saga", "saga"),
-    ("Enchantment — Class", "class", "class"),
-    ("Creature — Faerie // Sorcery — Adventure", "adventure", "adventure"),
-    ("Creature — Human Knight", "normal", ""),
-])
-def test_card_layout_kinds(type_line, layout, kind):
-    import frames
-
-    assert frames.card_layout_kind({"type_line": type_line, "layout": layout}) == kind
-
-
-@pytest.mark.parametrize("type_line", ["Legendary Planeswalker — Ajani", "Enchantment — Saga",
-                                       "Enchantment — Class"])
-@pytest.mark.parametrize("style", ["modern", "m2003", "retro", "classic"])
-def test_layout_marks_render_on_the_side_bars(type_line, style):
-    import frames
-
-    info = {"colors": ["B"], "type_line": type_line, "frame": "2015", "frame_effects": [], "border_color": "black"}
-    art = Image.new("RGB", (626, 457), (90, 90, 90))
-    img = frames.draw_side_borders(art, info, style, (1920, 1080))
-    plain = frames.draw_side_borders(art, {**info, "type_line": "Creature"}, style, (1920, 1080))
-    assert img.size == (1920, 1080) and img.tobytes() != plain.tobytes()
-
-
 @pytest.mark.parametrize("info,accent", [
     ({"type_line": "Basic Land — Forest"}, "G"),
     ({"type_line": "Land — Island Swamp"}, ("U", "B")),
@@ -510,12 +484,14 @@ def test_side_border_caption_sits_on_the_art():
     assert with_text.tobytes() != without.tobytes()
 
 
-def test_adventures_get_no_bar_panel():
+@pytest.mark.parametrize("type_line", ["Legendary Planeswalker — Ajani", "Enchantment — Saga",
+                                       "Enchantment — Class", "Creature — Faerie // Sorcery — Adventure"])
+def test_special_card_types_get_the_plain_frame(type_line):
+    # Badges, banners and panels drawn on the bars couldn't line up with
+    # anything in the art, so these get the color's frame like any card.
     import frames
 
-    info = {"colors": ["R"], "type_line": "Creature — Human // Instant — Adventure", "frame": "2015",
-            "frame_effects": [], "border_color": "black", "layout": "adventure"}
+    info = {"colors": ["B"], "type_line": type_line, "frame": "2015", "frame_effects": [], "border_color": "black"}
     art = Image.new("RGB", (626, 457), (90, 90, 90))
-    plain = frames.draw_side_borders(art, {**info, "type_line": "Creature — Human", "layout": "normal"}, "modern",
-                                     (1920, 1080))
+    plain = frames.draw_side_borders(art, {**info, "type_line": "Creature"}, "modern", (1920, 1080))
     assert frames.draw_side_borders(art, info, "modern", (1920, 1080)).tobytes() == plain.tobytes()

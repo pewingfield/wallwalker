@@ -121,6 +121,8 @@ class OpenRGBBackend:
         self._saved_colors = {}
         self._retry_stop = threading.Event()
         self._retry_thread = None
+        self._targets = {}          # device id -> the mode start() set
+        self._mode_set_at = 0.0
 
     def _connect(self):
         return OpenRGBClient(address=self.host, port=self.port, name="Wallwalker")
@@ -214,6 +216,7 @@ class OpenRGBBackend:
                 self._saved_modes[device.id] = copy.deepcopy(device.modes[device.active_mode])
                 self._saved_colors[device.id] = list(device.colors)
                 device.set_mode(target)
+                self._targets[device.id] = target
                 claimed += 1
             except Exception as exc:
                 self._saved_modes.pop(device.id, None)
@@ -221,12 +224,17 @@ class OpenRGBBackend:
                 log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
                 continue
             log.info("OpenRGB: %s -> %s mode", device.name, target)
+        self._mode_set_at = time.monotonic()
         log.info("OpenRGB: claimed %d of %d device(s)%s", claimed, len(self.client.devices),
                  f"; left to Synapse: {', '.join(skipped)}" if skipped else "")
         self.status = f"{claimed} device{'s' if claimed != 1 else ''}"
         return claimed > 0
 
     RETRY_DELAYS = (5, 15, 30, 60, 120, 300)   # then every 5 minutes
+    # Vendor apps that start after us at logon (MSI Center, iCUE, ...) can
+    # switch a device back to their own effect; the colors we push then go
+    # nowhere. Re-apply our mode this often while sync is on.
+    REASSERT_SECONDS = 60
 
     def retry_in_background(self):
         """Keep trying start() until OpenRGB answers: it may come up after
@@ -264,6 +272,7 @@ class OpenRGBBackend:
         self.client = None
         self._saved_modes = {}
         self._saved_colors = {}
+        self._targets = {}
         self.status = "reconnecting"
         self.retry_in_background()
 
@@ -274,11 +283,16 @@ class OpenRGBBackend:
         color = RGBColor(*rgb)
         tried = failed = 0
         last_exc = None
+        reassert = time.monotonic() - self._mode_set_at >= self.REASSERT_SECONDS
+        if reassert:
+            self._mode_set_at = time.monotonic()
         for device in client.devices:
             if device.id not in self._saved_modes:
                 continue  # not claimed in start()
             tried += 1
             try:
+                if reassert and device.id in self._targets:
+                    device.set_mode(self._targets[device.id])
                 device.set_color(color)
             except Exception as exc:
                 failed += 1
@@ -340,6 +354,7 @@ class OpenRGBBackend:
         self.client = None
         self._saved_modes = {}
         self._saved_colors = {}
+        self._targets = {}
         self.status = "off"
         log.info("OpenRGB: released devices")
 

@@ -467,3 +467,18 @@ def test_openrgb_not_up_at_logon_keeps_trying(monkeypatch):
     sync.openrgb._retry_thread.join(3)
     assert sync.openrgb.client is client
     sync.set_enabled(False)
+
+
+def test_openrgb_reasserts_its_mode_against_vendor_apps(monkeypatch):
+    clock = [1000.0]
+    devices = [_Device(0, "Motherboard", ["Rainbow", "Static"])]
+    backend = _openrgb_with(monkeypatch, devices)
+    monkeypatch.setattr(rgb_sync.time, "monotonic", lambda: clock[0])
+    backend.start()
+    assert len(devices[0].mode_calls) == 1
+    backend.push((1, 2, 3))                     # right after claiming: no re-set
+    assert len(devices[0].mode_calls) == 1
+    clock[0] += backend.REASSERT_SECONDS        # MSI Center may have taken it back by now
+    backend.push((4, 5, 6))
+    assert len(devices[0].mode_calls) == 2 and devices[0].mode_calls[-1] == devices[0].mode_calls[0]
+    assert devices[0].pushed[-1] == (4, 5, 6)

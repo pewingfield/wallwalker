@@ -421,3 +421,49 @@ def test_device_refreshed_after_zone_resize_so_pushes_cover_new_leds(monkeypatch
     backend = _openrgb_with(monkeypatch, [board])
     backend.start()
     assert updates and len(board.leds) == 61  # device re-read after the resize
+
+
+def test_openrgb_reconnects_after_it_closes(monkeypatch):
+    devices = [_Device(0, "RAM", ["Direct"])]
+    backend = _openrgb_with(monkeypatch, devices)
+    monkeypatch.setattr(backend, "RETRY_DELAYS", (0.01,))
+    assert backend.start()
+
+    def gone(color):
+        raise ConnectionResetError("OpenRGB closed")
+
+    devices[0].set_color = gone
+    backend.push((1, 2, 3))                       # nothing took it: connection lost
+    assert backend.client is None
+    del devices[0].set_color                      # OpenRGB is back
+    backend._retry_thread.join(2)
+    assert backend.client is not None and backend.status == "1 device"
+    backend.push((4, 5, 6))
+    assert devices[0].pushed[-1] == (4, 5, 6)
+    backend.stop()
+
+
+def test_openrgb_not_up_at_logon_keeps_trying(monkeypatch):
+    up = {"yes": False}
+    client = types.SimpleNamespace(devices=[_Device(0, "RAM", ["Direct"])], disconnect=lambda: None,
+                                   update=lambda: None)
+
+    def connect(**kw):
+        if not up["yes"]:
+            raise ConnectionRefusedError("not yet")
+        return client
+
+    monkeypatch.setattr(rgb_sync, "_HAS_OPENRGB", True)
+    monkeypatch.setattr(rgb_sync, "OpenRGBClient", connect, raising=False)
+    monkeypatch.setattr(rgb_sync, "RGBColor", lambda r, g, b: (r, g, b), raising=False)
+    sync = rgb_sync.RgbSync(openrgb_launcher=lambda: True, razer_via="openrgb")
+    monkeypatch.setattr(sync.openrgb, "RETRY_DELAYS", (0.05,))
+    monkeypatch.setattr(sync.openrgb, "launch_timeout", 0)
+    real_sleep = rgb_sync.time.sleep
+    monkeypatch.setattr(rgb_sync.time, "sleep", lambda s: real_sleep(min(s, 0.01)))
+    sync.set_enabled(True)
+    assert sync.openrgb.client is None
+    up["yes"] = True
+    sync.openrgb._retry_thread.join(3)
+    assert sync.openrgb.client is client
+    sync.set_enabled(False)

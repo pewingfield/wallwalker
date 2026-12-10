@@ -119,9 +119,11 @@ class OpenRGBBackend:
         self.off_profile = "MTG Wallpapers Off"
         self.default_zone_size = 60  # see size_unconfigured_zones; 0 disables
         self._saved_colors = {}
+        self._retry_stop = threading.Event()
+        self._retry_thread = None
 
     def _connect(self):
-        return OpenRGBClient(address=self.host, port=self.port, name="mtg-wallpapers")
+        return OpenRGBClient(address=self.host, port=self.port, name="Wallwalker")
 
     def _connect_or_launch(self):
         try:
@@ -170,6 +172,12 @@ class OpenRGBBackend:
             log.warning("openrgb-python not installed - skipping OpenRGB backend "
                         "(pip install -r requirements-host.txt)")
             return False
+        if self.client is not None:   # a retry after a start that claimed nothing
+            try:
+                self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
         self.client = self._connect_or_launch()
         if self.client is None:
             return False
@@ -218,17 +226,67 @@ class OpenRGBBackend:
         self.status = f"{claimed} device{'s' if claimed != 1 else ''}"
         return claimed > 0
 
+    RETRY_DELAYS = (5, 15, 30, 60, 120, 300)   # then every 5 minutes
+
+    def retry_in_background(self):
+        """Keep trying start() until OpenRGB answers: it may come up after
+        us at logon, or be closed/crash while sync is on. Gives up only if
+        OpenRGB isn't set up at all, or stop() is called."""
+        if self._retry_thread and self._retry_thread.is_alive():
+            return
+        self._retry_stop.clear()
+
+        def loop():
+            attempt = 0
+            while not self._retry_stop.wait(self.RETRY_DELAYS[min(attempt, len(self.RETRY_DELAYS) - 1)]):
+                attempt += 1
+                try:
+                    if self.start():
+                        if self._retry_stop.is_set():   # sync was turned off meanwhile
+                            self.stop()
+                        else:
+                            log.info("OpenRGB: reconnected")
+                        return
+                except Exception:
+                    log.debug("OpenRGB: reconnect attempt failed", exc_info=True)
+                if self.status == self.STATUS_NOT_SET_UP:
+                    return
+
+        self._retry_thread = threading.Thread(target=loop, daemon=True, name="openrgb-retry")
+        self._retry_thread.start()
+
+    def _lost(self, exc):
+        log.warning("OpenRGB: lost the connection (%s) - reconnecting in the background", exc)
+        try:
+            self.client.disconnect()
+        except Exception:
+            pass
+        self.client = None
+        self._saved_modes = {}
+        self._saved_colors = {}
+        self.status = "reconnecting"
+        self.retry_in_background()
+
     def push(self, rgb):
-        if not self.client:
+        client = self.client
+        if not client:
             return
         color = RGBColor(*rgb)
-        for device in self.client.devices:
+        tried = failed = 0
+        last_exc = None
+        for device in client.devices:
             if device.id not in self._saved_modes:
                 continue  # not claimed in start()
+            tried += 1
             try:
                 device.set_color(color)
             except Exception as exc:
+                failed += 1
+                last_exc = exc
                 log.debug("OpenRGB push failed for %s: %s", device.name, exc)
+        if tried and failed == tried:
+            # Nothing took the color: OpenRGB closed or crashed.
+            self._lost(last_exc)
 
     def _load_off_profile(self):
         """True if an OpenRGB profile named off_profile exists and loaded.
@@ -259,7 +317,9 @@ class OpenRGBBackend:
             return False
 
     def stop(self):
+        self._retry_stop.set()
         if not self.client:
+            self.status = "off"
             return
         if not self._load_off_profile():
             for device in self.client.devices:
@@ -492,10 +552,17 @@ class RgbSync:
                 self.openrgb.exclude = is_razer if synapse_owns_razer else None
                 if via == "auto" and not razer_live:
                     log.info("Synapse didn't grant a Chroma session - Razer devices will be driven through OpenRGB")
+                retry = getattr(self.openrgb, "retry_in_background", None)
                 try:
-                    self.openrgb.start()
+                    if (not self.openrgb.start() and retry
+                            and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP):
+                        # Not up yet (sync turned on at logon, before OpenRGB
+                        # finished starting): keep trying in the background.
+                        retry()
                 except Exception:
                     log.exception("OpenRGB backend failed to start")
+                    if retry:
+                        retry()
                 if not synapse_owns_razer and via != "synapse":
                     reason = getattr(self.razer, "status", "")
                     self.razer.status = "via OpenRGB" + (f" (Synapse: {reason})" if via == "auto" and reason else "")

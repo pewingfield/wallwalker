@@ -90,6 +90,7 @@ DEFAULTS = {
     "cascade_seconds": 3,      # cascade mode: delay between neighbouring monitors
     "dfc_pairs": True,         # double-faced cards: front on one monitor, back on the next
     "rgb_override_enabled": False,
+    "rgb_pause_fullscreen": True,   # hand OpenRGB devices back while a fullscreen game/app has focus
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
     "update_checks": True,       # look for updates on GitHub every few hours and say so (never installs by itself)
@@ -1117,6 +1118,40 @@ def start_scryfall_listener(ports, on_action):
     return server
 
 
+# SHQueryUserNotificationState: what Windows itself uses to hold
+# notifications back during games and presentations.
+QUNS_FULLSCREEN = {2, 3, 4}   # busy (fullscreen app), D3D exclusive fullscreen, presentation mode
+
+
+def fullscreen_app_active():
+    if sys.platform != "win32":
+        return False
+    state = ctypes.c_int(0)
+    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+        return False
+    return state.value in QUNS_FULLSCREEN
+
+
+class Debounce:
+    """A bool that only flips after the raw value has held for `hold`
+    seconds - alt-tabbing out of a game for a moment changes nothing."""
+
+    def __init__(self, hold=3.0, value=False):
+        self.hold, self.value = hold, value
+        self._since = None
+
+    def feed(self, raw, now):
+        if raw == self.value:
+            self._since = None
+            return None
+        if self._since is None:
+            self._since = now
+        if now - self._since >= self.hold:
+            self.value, self._since = raw, None
+            return raw
+        return None
+
+
 def foreground_window_title():
     if sys.platform != "win32":
         return ""
@@ -1641,6 +1676,9 @@ class RgbWorker:
     def push(self, color):
         self._queue.put(("push", color))
 
+    def set_paused(self, paused):
+        self._queue.put(("pause", bool(paused)))
+
     _STOP = object()
 
     def _run(self):
@@ -1669,6 +1707,10 @@ class RgbWorker:
                     self.rgb.set_enabled(value)
                     if self.on_status:
                         self.on_status(self.rgb.status(), value)
+                elif kind == "pause":
+                    self.rgb.set_paused(value)
+                    if self.on_status:
+                        self.on_status(self.rgb.status(), self.rgb.enabled)
                 else:
                     self.rgb.push(value)
             except Exception:
@@ -3474,6 +3516,23 @@ def main():
                                 "new packages."))
 
     threading.Thread(target=watch_code, daemon=True, name="watch_code").start()
+
+    def watch_fullscreen():
+        # Games (and anything else fullscreen) get the OpenRGB devices while
+        # they have focus - see RgbSync.set_paused.
+        gate = Debounce(hold=3.0)
+        while not stopping["done"]:
+            time.sleep(1)
+            want = state["cfg"].get("rgb_pause_fullscreen", True)
+            try:
+                raw = want and fullscreen_app_active()
+            except Exception:
+                raw = False
+            flipped = gate.feed(raw, time.monotonic())
+            if flipped is not None:
+                rgb_worker.set_paused(flipped)
+
+    threading.Thread(target=watch_fullscreen, daemon=True, name="watch_fullscreen").start()
 
     def watch_scryfall():
         # Reads only the foreground window's title, once a second, and only

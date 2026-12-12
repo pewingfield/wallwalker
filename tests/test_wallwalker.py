@@ -1468,3 +1468,14 @@ def test_compat_launcher_and_command_shim_exist():
     assert "wallwalker.py" in (root / "host_app.py").read_text()
     shim = (root / "wallwalker.cmd").read_text()
     assert "wallwalker.py" in shim and "%*" in shim
+
+
+def test_debounce_ignores_a_quick_alt_tab():
+    d = wallwalker.Debounce(hold=3.0)
+    assert d.feed(True, 0.0) is None
+    assert d.feed(False, 1.0) is None          # back on the desktop for a moment
+    assert d.feed(True, 2.0) is None
+    assert d.feed(True, 5.0) is True           # held 3s: fullscreen
+    assert d.feed(True, 6.0) is None
+    assert d.feed(False, 7.0) is None
+    assert d.feed(False, 10.0) is False

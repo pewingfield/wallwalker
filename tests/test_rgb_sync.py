@@ -482,3 +482,21 @@ def test_openrgb_reasserts_its_mode_against_vendor_apps(monkeypatch):
     backend.push((4, 5, 6))
     assert len(devices[0].mode_calls) == 2 and devices[0].mode_calls[-1] == devices[0].mode_calls[0]
     assert devices[0].pushed[-1] == (4, 5, 6)
+
+
+def test_pause_hands_openrgb_back_and_reclaims(sync):
+    sync.set_enabled(True)
+    sync.set_paused(True)
+    sync.push((1, 2, 3))
+    sync.set_paused(False)
+    assert sync.openrgb.calls == [("start",), ("stop",), ("push", (1, 2, 3)), ("start",)]
+    assert ("stop",) not in sync.razer.calls      # Synapse handles Razer itself
+    sync.set_enabled(False)
+
+
+def test_enabling_while_paused_waits_for_the_pause_to_end(sync):
+    sync.set_paused(True)
+    sync.set_enabled(True)
+    assert ("start",) not in sync.openrgb.calls and ("start",) in sync.razer.calls
+    sync.set_paused(False)
+    assert sync.openrgb.calls[-1] == ("start",)

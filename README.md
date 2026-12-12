@@ -204,6 +204,7 @@ the log says which line and the defaults are used.
 | `cascade_seconds` | `3` | Delay between monitors in cascade mode |
 | `dfc_pairs` | `true` | Double-faced cards: front on one monitor, back on the next |
 | `rgb_override_enabled` | `false` | RGB sync on/off (the tray toggle) |
+| `rgb_pause_fullscreen` | `true` | While a fullscreen game or app has focus, hand the OpenRGB devices back (to your *MTG Wallpapers Off* profile, or what they showed before) so the game's lighting or your own setup takes over; they're claimed again a few seconds after it closes. Razer devices already follow the app in focus through Synapse |
 | `led_saturationboost` | `1.4` | Makes LED colors more vivid than the art's average |
 | `razer_via` | `"auto"` | `"synapse"` or `"openrgb"` to force which one drives Razer devices |
 | `razer_release` | `"delete"` | `"none_then_delete"` if Synapse keeps showing the last color after sync turns off |

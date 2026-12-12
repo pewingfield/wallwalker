@@ -12,6 +12,7 @@
   "cascade_seconds": 3,
   "dfc_pairs": true,
   "rgb_override_enabled": false,
+  "rgb_pause_fullscreen": true,
   "led_saturationboost": 1.4,
   "razer_via": "auto",
   "razer_release": "delete",

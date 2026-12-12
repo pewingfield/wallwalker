@@ -542,6 +542,7 @@ class RgbSync:
         # Chroma session also does is the fight this split exists to avoid.
         self.razer_via = razer_via
         self.enabled = False
+        self.paused = False   # a fullscreen game has focus: OpenRGB devices handed back meanwhile
         self._lock = threading.Lock()
 
     def set_enabled(self, enabled):
@@ -569,7 +570,9 @@ class RgbSync:
                     log.info("Synapse didn't grant a Chroma session - Razer devices will be driven through OpenRGB")
                 retry = getattr(self.openrgb, "retry_in_background", None)
                 try:
-                    if (not self.openrgb.start() and retry
+                    if self.paused:
+                        pass   # claimed when the pause ends
+                    elif (not self.openrgb.start() and retry
                             and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP):
                         # Not up yet (sync turned on at logon, before OpenRGB
                         # finished starting): keep trying in the background.
@@ -589,6 +592,34 @@ class RgbSync:
                         log.exception("%s backend failed to stop", name)
             self.enabled = enabled
             return self.enabled
+
+    def set_paused(self, paused):
+        """While a fullscreen game has focus, give the OpenRGB devices back
+        (your 'off' profile, or what they showed before) so the game's own
+        lighting - Razer Chroma games driving MSI/Corsair gear through
+        their apps - or your own setup takes over; claim them again
+        afterwards. Razer devices are left alone: Synapse already hands
+        them to the game in focus."""
+        paused = bool(paused)
+        with self._lock:
+            if paused == self.paused:
+                return
+            self.paused = paused
+            if not self.enabled:
+                return
+            try:
+                if paused:
+                    self.openrgb.stop()
+                    self.openrgb.status = "handed back (fullscreen app)"
+                    log.info("RGB sync: fullscreen app in focus - OpenRGB devices handed back")
+                else:
+                    log.info("RGB sync: fullscreen app gone - taking the OpenRGB devices back")
+                    if not self.openrgb.start() and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP:
+                        retry = getattr(self.openrgb, "retry_in_background", None)
+                        if retry:
+                            retry()
+            except Exception:
+                log.exception("OpenRGB backend failed to %s", "release" if paused else "start")
 
     def push(self, rgb):
         with self._lock:

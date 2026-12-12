@@ -6,6 +6,8 @@ different card, cross-fading on a timer - with your RGB
 lighting (Razer, Corsair, Lian Li, RAM, motherboard...) following the
 colors of the card on screen.
 
+![Sheoldred, the Apocalypse as a desktop wallpaper, with the art's blurred colors filling the sides](docs/screenshots/blur.jpg)
+
 - **Ultrawide-aware**: 21:9 and 32:9 monitors show two or three cards side
   by side, the main one in the middle (and driving the RGB).
 - **Every card art Scryfall has**, full-screen with the card name, artist,
@@ -28,6 +30,32 @@ colors of the card on screen.
 
 Windows 10 and 11 only. What changed in each version:
 [CHANGELOG.md](CHANGELOG.md).
+
+## Looks
+
+The space beside the art can be the art itself, blurred (above), a solid
+color, black, or a card frame. Frames come in the eras Magic has printed -
+or pick *Card's own era* and every card gets the frame it was printed in,
+in its colors:
+
+| | |
+|:-:|:-:|
+| ![Modern frame on Ragavan, Nimble Pilferer](docs/screenshots/frame-modern.jpg) | ![Future Sight frame on Tarmogoyf, its mana cost around the porthole](docs/screenshots/frame-future.jpg) |
+| Modern (2015 on) | Future Sight - mana cost on the frame, as printed |
+| ![2003 frame on Lightning Bolt](docs/screenshots/frame-2003.jpg) | ![Retro frame on Counterspell](docs/screenshots/frame-retro.jpg) |
+| 2003 | Retro (1997) |
+| ![Classic frame on Brainstorm](docs/screenshots/frame-classic.jpg) | ![Land frame on Hallowed Fountain](docs/screenshots/frame-land.jpg) |
+| Classic (1993) | Lands: rock, trimmed in the colors they make |
+
+Hybrid and gold cards get split frames, colored artifacts the grey
+artifact frame with their color around the art, and Nyx, snow, devoid,
+vehicle, colorshifted and miracle cards their own treatments. Borderless
+and full-art printings stay frameless.
+
+On an ultrawide, two or three cards share the screen, the main one in the
+middle:
+
+![Three cards side by side on a 32:9 monitor](docs/screenshots/ultrawide.jpg)
 
 ## Install
 

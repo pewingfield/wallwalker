@@ -26,7 +26,8 @@ colors of the card on screen.
 - A tray icon for everything, a one-step installer, and update notices you
   review before anything is installed.
 
-Windows 10 and 11 only.
+Windows 10 and 11 only. What changed in each version:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 

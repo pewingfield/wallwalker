@@ -1,0 +1,72 @@
+# Changelog
+
+Each release's notes on GitHub come from its section here.
+
+## 1.0.5
+
+- **RGB sync recovers OpenRGB on its own.** If OpenRGB closes or crashes
+  while sync is on, Wallwalker notices on the next color change, relaunches
+  it (through the task the OpenRGB setup created) and takes the devices
+  back. If OpenRGB isn't up yet when you sign in, it keeps retrying in the
+  background instead of giving up.
+- **Lighting can't be taken over for long.** Vendor apps that start after
+  Wallwalker at sign-in (MSI Center, iCUE and the like) can switch a device
+  back to their own effect. Wallwalker now re-applies its mode every minute
+  while sync is on.
+
+## 1.0.4
+
+- **Streaming mode respects Scryfall's rate limits.** A fresh streaming
+  install filled its first cache faster than Scryfall allows for random
+  cards and searches (2 requests a second) and got locked out briefly. It
+  now paces those requests.
+
+## 1.0.3
+
+- **Razer lighting reconnects.** When Synapse drops the Chroma session (it
+  restarts, or registers Wallwalker as a new app the first time), Razer
+  devices no longer stay dark until RGB sync is toggled - the session is
+  reopened on the next color change.
+
+## 1.0.2
+
+- **Installer: switching to a full library cleans up.** Running the
+  installer with `-WallpaperDir <folder>` on a streaming install now
+  switches to that library (it used to be ignored) and removes the
+  streaming cache instead of leaving it behind.
+
+## 1.0.0
+
+The first public release.
+
+- **A different card on every monitor**, cross-fading on a timer, behind
+  your desktop icons. Monitors change together or in a cascade, and
+  double-faced cards show their front on one monitor and their back on
+  the next. Ultrawides (21:9, 32:9) show two or three cards side by side.
+- **Every card art on Scryfall**, either streamed on demand (about 300 MB)
+  or as a full local library (about 7 GB, ~55,000 arts) that refreshes
+  itself weekly - new sets show up without you doing anything.
+- **Card details drawn live**: name, artist, set symbol (with rarity
+  colors) and mana cost, including hybrid and Phyrexian symbols. Where
+  each goes, how big, and what fills the space around the art are all set
+  from the tray (*Appearance...*), and the text stays clear of the taskbar.
+- **Card frames** around the art if you want them: the classic, retro,
+  2003, modern or Future Sight look, or each card's own era. Colors follow
+  the card - split frames for hybrid and gold cards, grey for artifacts
+  with the card's color around the art, brown rock for lands trimmed in
+  the colors they make - plus Nyx, snow, devoid, vehicle, colorshifted and
+  miracle frames, and white, silver and gold borders. Borderless,
+  extended-art and full-art printings are shown frameless, as printed.
+- **RGB sync**: the primary monitor's card color drives Razer devices
+  through Synapse and everything OpenRGB supports (fans, RAM, motherboard,
+  and more). Off by default; turning it off gives your normal lighting back.
+- **Show any card** from the tray, the `wallwalker` command
+  (`wallwalker show "Lightning Bolt"`, `wallwalker skip`, ...) or
+  automatically while you browse Scryfall with the optional browser
+  extension. Open the current card on Scryfall, block cards you never want
+  to see, or limit the rotation to any Scryfall search.
+- **Handles the desktop changing under it**: monitors plugged in, removed
+  or rearranged, Explorer restarting, display scaling.
+- **One-step installer** (`install.bat`): finds or installs Python, sets up
+  start-at-sign-in, a Start Menu shortcut and the `wallwalker` command.
+  Updates are announced in the tray and only installed when you say so.

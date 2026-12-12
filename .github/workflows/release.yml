@@ -33,7 +33,14 @@ jobs:
       - name: Build zip
         # .gitattributes export-ignore keeps tests/, tools/ and .github/ out.
         run: git archive --format=zip --prefix=wallwalker/ -o "wallwalker-$GITHUB_REF_NAME.zip" "$GITHUB_REF_NAME"
+      - name: Release notes from CHANGELOG.md
+        run: python3 tools/changelog_section.py "$GITHUB_REF_NAME" > notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "wallwalker-$GITHUB_REF_NAME.zip" --title "Wallwalker $GITHUB_REF_NAME" --generate-notes
+        run: |
+          if [ -s notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" "wallwalker-$GITHUB_REF_NAME.zip" --title "Wallwalker $GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" "wallwalker-$GITHUB_REF_NAME.zip" --title "Wallwalker $GITHUB_REF_NAME" --generate-notes
+          fi

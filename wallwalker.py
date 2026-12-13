@@ -1123,13 +1123,44 @@ def start_scryfall_listener(ports, on_action):
 QUNS_FULLSCREEN = {2, 3, 4}   # busy (fullscreen app), D3D exclusive fullscreen, presentation mode
 
 
-def fullscreen_app_active():
+# The desktop, taskbar and shell overlays are never "a game".
+SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+                 "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow", "TkTopLevel", "Tk"}
+
+
+def covers_a_monitor(rect, monitors):
+    """True if a window rect (left, top, right, bottom) covers a whole
+    monitor, taskbar included - borderless-fullscreen games do; maximized
+    windows stop at the taskbar."""
+    left, top, right, bottom = rect
+    return any(left <= m["left"] and top <= m["top"] and right >= m["left"] + m["width"]
+               and bottom >= m["top"] + m["height"] for m in monitors)
+
+
+def fullscreen_app_active(monitors):
+    """(active, why). Windows' own check first (what holds notifications
+    back during games: exclusive fullscreen, 'busy', presentations), then
+    a borderless-fullscreen check, which Windows' doesn't always catch."""
     if sys.platform != "win32":
-        return False
+        return False, ""
     state = ctypes.c_int(0)
-    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
-        return False
-    return state.value in QUNS_FULLSCREEN
+    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 \
+            and state.value in QUNS_FULLSCREEN:
+        return True, f"notification state {state.value}"
+    user32 = _user32()
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return False, ""
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    if buf.value in SHELL_CLASSES:
+        return False, ""
+    from ctypes import wintypes
+
+    r = wintypes.RECT()
+    if user32.GetWindowRect(hwnd, ctypes.byref(r)) and covers_a_monitor((r.left, r.top, r.right, r.bottom), monitors):
+        return True, f"borderless window ({buf.value})"
+    return False, ""
 
 
 class Debounce:
@@ -3521,15 +3552,23 @@ def main():
         # Games (and anything else fullscreen) get the OpenRGB devices while
         # they have focus - see RgbSync.set_paused.
         gate = Debounce(hold=3.0)
+        warned = False
+        why = ""
         while not stopping["done"]:
             time.sleep(1)
-            want = state["cfg"].get("rgb_pause_fullscreen", True)
-            try:
-                raw = want and fullscreen_app_active()
-            except Exception:
-                raw = False
+            raw = False
+            if state["cfg"].get("rgb_pause_fullscreen", True):
+                try:
+                    raw, detail = fullscreen_app_active([win.monitor for win in state["windows"]])
+                    why = detail or why
+                except Exception:
+                    if not warned:
+                        log.warning("Fullscreen check failed", exc_info=True)
+                        warned = True
             flipped = gate.feed(raw, time.monotonic())
             if flipped is not None:
+                log.info("Fullscreen app %s%s", "detected" if flipped else "gone",
+                         f" ({why})" if flipped and why else "")
                 rgb_worker.set_paused(flipped)
 
     threading.Thread(target=watch_fullscreen, daemon=True, name="watch_fullscreen").start()

@@ -1479,3 +1479,11 @@ def test_debounce_ignores_a_quick_alt_tab():
     assert d.feed(True, 6.0) is None
     assert d.feed(False, 7.0) is None
     assert d.feed(False, 10.0) is False
+
+
+def test_covers_a_monitor_borderless_vs_maximized():
+    mons = [{"left": 0, "top": 0, "width": 1920, "height": 1080},
+            {"left": 1920, "top": 0, "width": 1920, "height": 1080}]
+    assert wallwalker.covers_a_monitor((1920, 0, 3840, 1080), mons)       # borderless game, 2nd screen
+    assert not wallwalker.covers_a_monitor((-8, -8, 1928, 1040), mons)    # maximized: stops at the taskbar
+    assert not wallwalker.covers_a_monitor((100, 100, 900, 700), mons)

@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.7
+
+- **Borderless fullscreen games count as fullscreen.** 1.0.6 relied on Windows' own fullscreen check, which misses many games running in borderless windowed mode, so OpenRGB devices weren't handed back during them. A focused window covering a whole monitor (taskbar included) now counts too. The log notes each switch and why.
+
 ## 1.0.6
 
 - **Games get your lighting while they're fullscreen.** When a fullscreen game or app has focus, Wallwalker hands the OpenRGB devices (fans, RAM, motherboard) back - to your *MTG Wallpapers Off* profile in OpenRGB, or to what they showed before - so a Chroma game's lighting or your own setup takes over, the way Razer devices already follow the game through Synapse. A few seconds after the game closes, Wallwalker takes them back. Brief alt-tabs don't count. Turn it off with `rgb_pause_fullscreen: false`.

@@ -1309,20 +1309,31 @@ def fix_art_series_orientation(cards, state, images_dir):
             else:
                 if tgt.get("illustration_id"):
                     siblings_by_illustration.setdefault(tgt["illustration_id"], tgt["filename"])
-                siblings_by_name.setdefault((tgt["name"], tgt["artist"]), tgt["filename"])
+                siblings_by_name.setdefault((tgt["name"], tgt["artist"]), []).append(tgt["filename"])
     turned = 0
     for tgt in art_series:
         name = tgt["filename"]
         if name in checked or tgt.get("manual_rotation"):
             continue
         path = images_dir / name
-        sibling = siblings_by_illustration.get(tgt.get("illustration_id")) or \
-            siblings_by_name.get((tgt["name"], tgt["artist"]))
-        if not path.exists() or not sibling or not (images_dir / sibling).exists():
+        # The same illustration first; failing that every printing with the
+        # same name and artist (an artist can paint a card more than once -
+        # the best-matching one is the same art).
+        candidates = [siblings_by_illustration.get(tgt.get("illustration_id"))] + \
+            siblings_by_name.get((tgt["name"], tgt["artist"]), [])
+        candidates = [c for c in dict.fromkeys(candidates) if c and (images_dir / c).exists()]
+        if not path.exists() or not candidates:
             continue   # checked once both are downloaded
         try:
-            with Image.open(path) as art, Image.open(images_dir / sibling) as ref:
-                angle, scores = best_orientation(art, ref)
+            best = None
+            with Image.open(path) as art:
+                art.load()
+                for sibling in candidates[:6]:
+                    with Image.open(images_dir / sibling) as ref:
+                        angle, scores = best_orientation(art, ref)
+                    if best is None or max(scores.values()) > max(best[1].values()):
+                        best = (angle, scores, sibling)
+            angle, scores, sibling = best
             if angle:
                 rotate_wallpaper(path, angle)
                 turned += 1

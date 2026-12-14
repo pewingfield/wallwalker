@@ -533,3 +533,21 @@ def test_fix_art_series_orientation_turns_the_file_once(tmp_path, monkeypatch):
     assert mtg_wallpapers.read_card_info(tmp_path / art_name)["name"] == "Bag End Banquet"
     assert state["orientation_checked"] == {art_name: 90}
     assert mtg_wallpapers.fix_art_series_orientation(["art", "ref"], state, tmp_path) == 0   # checked already
+
+
+def test_orientation_picks_the_printing_with_the_same_art(tmp_path, monkeypatch):
+    # Tameshi: ANEO-53 is sideways; NEO-375 has its art, NEO-82 (same name
+    # and artist) a different painting that matches no rotation well.
+    from PIL import ImageDraw as _D
+    other = Image.new("RGB", (320, 240), (90, 40, 120))
+    _D.Draw(other).ellipse((100, 40, 220, 200), fill=(200, 200, 230))
+    other.save(tmp_path / "other.jpg")
+    _scene().save(tmp_path / "same.jpg")
+    _scene().rotate(270, expand=True).save(tmp_path / "art.jpg")
+    t = lambda fn, art_series: {"filename": fn, "art_series": art_series, "illustration_id": "", "name": "Tameshi",
+                                "artist": "Koji Nishino", "manual_rotation": 0}
+    targets = {"art": t("art.jpg", True), "other": t("other.jpg", False), "same": t("same.jpg", False)}
+    monkeypatch.setattr(mtg_wallpapers, "image_targets", lambda card: [targets[card]])
+    state = {}
+    assert mtg_wallpapers.fix_art_series_orientation(["art", "other", "same"], state, tmp_path) == 1
+    assert state["orientation_checked"] == {"art.jpg": 90}

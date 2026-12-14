@@ -494,3 +494,42 @@ def test_caption_has_a_dark_halo_on_pale_backgrounds():
     region = out.crop((1300, 0, 1920, 160))
     dark = sum(region.convert("L").histogram()[:140])
     assert dark > 2000   # a glow around the letters, not just a 1-2px drop shadow
+
+
+def _scene(size=(320, 240)):
+    from PIL import ImageDraw as _D
+    img = Image.new("RGB", size, (30, 60, 120))
+    d = _D.Draw(img)
+    d.rectangle((0, size[1] * 2 // 3, size[0], size[1]), fill=(40, 140, 40))      # ground
+    d.ellipse((size[0] - 90, 20, size[0] - 30, 80), fill=(250, 230, 120))          # sun, top right
+    d.polygon([(40, size[1] * 2 // 3), (110, 60), (180, size[1] * 2 // 3)], fill=(120, 110, 100))
+    return img
+
+
+@pytest.mark.parametrize("served,expected", [(0, 0), (90, 270), (270, 90), (180, 180)])
+def test_best_orientation_turns_sideways_art_back(served, expected):
+    ref = _scene()
+    art = _scene((420, 300)).rotate(served, expand=True)   # the Art Series painting, wider than the card's crop
+    angle, _ = mtg_wallpapers.best_orientation(art, ref)
+    # 90 vs 270: the prior favors 90 unless 270 is far better - the scene
+    # here makes 270 clear when that's the answer.
+    assert angle == expected
+
+
+def test_fix_art_series_orientation_turns_the_file_once(tmp_path, monkeypatch):
+    art_name, ref_name = "Bag End Banquet [AHOC-5] face1 967d1cb8.jpg", "Bag End Banquet [HOC-5] 028f284b.jpg"
+    _scene().save(tmp_path / ref_name)
+    _scene().rotate(270, expand=True).save(tmp_path / art_name,
+                                           comment=mtg_wallpapers.encode_card_info({"schema": "7.2", "name": "Bag End Banquet"}))
+    targets = {"art": {"filename": art_name, "art_series": True, "illustration_id": "x", "name": "Bag End Banquet",
+                       "artist": "Dmitry Burmak", "manual_rotation": 0},
+               "ref": {"filename": ref_name, "art_series": False, "illustration_id": "y", "name": "Bag End Banquet",
+                       "artist": "Dmitry Burmak", "manual_rotation": 0}}
+    monkeypatch.setattr(mtg_wallpapers, "image_targets", lambda card: [targets[card]])
+    state = {}
+    assert mtg_wallpapers.fix_art_series_orientation(["art", "ref"], state, tmp_path) == 1
+    with Image.open(tmp_path / art_name) as img:
+        assert img.size == (320, 240)
+    assert mtg_wallpapers.read_card_info(tmp_path / art_name)["name"] == "Bag End Banquet"
+    assert state["orientation_checked"] == {art_name: 90}
+    assert mtg_wallpapers.fix_art_series_orientation(["art", "ref"], state, tmp_path) == 0   # checked already

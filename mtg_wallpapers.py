@@ -391,6 +391,8 @@ def image_targets(card):
             targets.append({
                 "filename": card_filename(card),
                 "url": url,
+                "art_series": is_art_series,
+                "illustration_id": card.get("illustration_id") or "",
                 "rotate_if_portrait": is_art_series and ROTATE_PORTRAIT_ART_SERIES,
                 "manual_rotation": manual_rotation,
                 # printed_name (when set) is what's actually printed on the
@@ -421,6 +423,8 @@ def image_targets(card):
                 targets.append({
                     "filename": card_filename(card, face_idx=i),
                     "url": url,
+                    "art_series": is_art_series,
+                    "illustration_id": face.get("illustration_id") or card.get("illustration_id") or "",
                     "rotate_if_portrait": is_art_series and ROTATE_PORTRAIT_ART_SERIES,
                     "manual_rotation": manual_rotation,
                     # See the single-face branch above for why
@@ -1201,6 +1205,137 @@ def patch_card_info(path, info):
         return False
 
 
+# --- Art Series orientation --------------------------------------------
+#
+# Scryfall serves some Art Series art_crops sideways or upside down, in
+# landscape shape too (so ROTATE_PORTRAIT_ART_SERIES can't see it). Each
+# Art Series card reprints the art of a normal printing, which is always
+# the right way up - so compare the two (the same check as
+# tools/audit_art_rotations.py, run on the files already in the library)
+# and turn the Art Series file when another rotation clearly matches
+# better. New sets get checked on the refresh after they arrive; cards in
+# MANUAL_ROTATION_OVERRIDES are left to that list.
+
+ORIENT_SAMPLE = (24, 18)       # small on purpose: matches shape and light, not detail
+# Tuned on 60 cards with known answers (30 from MANUAL_ROTATION_OVERRIDES,
+# 30 checked as right): 28 of the 30 bad ones fixed, none of the good
+# ones touched.
+ORIENT_MIN_MARGIN = 0.15        # best rotation vs. as-is
+# Sideways Art Series art_crops are nearly always turned the same way
+# (368 of the 375 sideways overrides needed 90 degrees counter-clockwise),
+# and telling 90 from 270 is the weakest call - so 90 unless 270 is far
+# better.
+ORIENT_270_MARGIN = 0.3
+# The Art Series painting is often wider than the normal card's crop of
+# it, so each rotation is also tried as crops of a few sizes and places.
+ORIENT_SCALES = (1.0, 0.85, 0.7)
+ORIENT_SPOTS = (0.0, 0.5, 1.0)
+
+
+def _sample(img):
+    small = img.resize(ORIENT_SAMPLE, Image.BILINEAR)
+    return list(small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata())
+
+
+def _ncc(a, b):
+    n = len(a)
+    ma, mb = sum(a) / n, sum(b) / n
+    num = da = db = 0.0
+    for x, y in zip(a, b):
+        x -= ma
+        y -= mb
+        num += x * y
+        da += x * x
+        db += y * y
+    return num / ((da * db) ** 0.5) if da and db else 0.0
+
+
+def _best_crop_score(candidate, ref_sample, aspect):
+    w, h = candidate.size
+    best = -1.0
+    for scale in ORIENT_SCALES:
+        cw = min(w, h * aspect) * scale
+        ch = cw / aspect
+        for fx in ORIENT_SPOTS:
+            for fy in ORIENT_SPOTS:
+                x, y = (w - cw) * fx, (h - ch) * fy
+                if scale == 1.0 and (fx, fy) != (0.5, 0.5) and (w - cw < 2 and h - ch < 2):
+                    continue
+                crop = candidate.crop((round(x), round(y), round(x + cw), round(y + ch)))
+                best = max(best, _ncc(_sample(crop), ref_sample))
+    return best
+
+
+def best_orientation(art, reference):
+    """(angle, scores): the counter-clockwise rotation (0/90/180/270, as
+    Image.rotate takes it) that makes `art` match `reference` best - 0
+    unless another is clearly better."""
+    ref = reference.convert("L")
+    ref.thumbnail((256, 256))
+    art = art.convert("L")
+    art.thumbnail((256, 256))
+    ref_sample, aspect = _sample(ref), ref.width / ref.height
+    scores = {angle: _best_crop_score(art.rotate(angle, expand=True) if angle else art, ref_sample, aspect)
+              for angle in (0, 90, 180, 270)}
+    best = max(scores, key=scores.get)
+    if best == 0 or scores[best] - scores[0] < ORIENT_MIN_MARGIN:
+        return 0, scores
+    if best == 270 and scores[270] - scores[90] < ORIENT_270_MARGIN:
+        best = 90
+    return best, scores
+
+
+def rotate_wallpaper(path, angle):
+    """Turn a saved wallpaper in place, keeping its card info."""
+    with Image.open(path) as img:
+        img.load()
+        comment = img.info.get("comment")
+        turned = img.convert("RGB").rotate(angle, expand=True)
+    tmp = path.with_suffix(".tmp")
+    turned.save(tmp, "JPEG", quality=94, **({"comment": comment} if comment else {}))
+    os.replace(tmp, path)
+
+
+def fix_art_series_orientation(cards, state, images_dir):
+    """Check each Art Series wallpaper (once) against its normal
+    printing's art and turn it if it's sideways or upside down."""
+    checked = state.setdefault("orientation_checked", {})
+    siblings_by_illustration, siblings_by_name = {}, {}
+    art_series = []
+    for card in cards:
+        for tgt in image_targets(card):
+            if tgt.get("art_series"):
+                art_series.append(tgt)
+            else:
+                if tgt.get("illustration_id"):
+                    siblings_by_illustration.setdefault(tgt["illustration_id"], tgt["filename"])
+                siblings_by_name.setdefault((tgt["name"], tgt["artist"]), tgt["filename"])
+    turned = 0
+    for tgt in art_series:
+        name = tgt["filename"]
+        if name in checked or tgt.get("manual_rotation"):
+            continue
+        path = images_dir / name
+        sibling = siblings_by_illustration.get(tgt.get("illustration_id")) or \
+            siblings_by_name.get((tgt["name"], tgt["artist"]))
+        if not path.exists() or not sibling or not (images_dir / sibling).exists():
+            continue   # checked once both are downloaded
+        try:
+            with Image.open(path) as art, Image.open(images_dir / sibling) as ref:
+                angle, scores = best_orientation(art, ref)
+            if angle:
+                rotate_wallpaper(path, angle)
+                turned += 1
+                logging.info("Turned %s by %d degrees to match %s (scores %s)", name, angle, sibling,
+                             {a: round(v, 2) for a, v in scores.items()})
+            checked[name] = angle
+        except Exception as exc:
+            logging.debug("Orientation check failed for %s: %s", name, exc)
+    if turned:
+        logging.info("Turned %d Art Series wallpaper(s) the right way up", turned)
+    return turned
+
+
 def is_current_render(path):
     info = read_card_info(path)
     return info is not None and parse_schema(info.get("schema")) >= parse_schema(RENDER_SCHEMA)
@@ -1914,6 +2049,11 @@ def main():
                     logging.warning("Could not remove %s: %s", fn, exc)
         else:
             logging.info("No orphan files to clean up.")
+
+    try:
+        fix_art_series_orientation(cards, state, IMAGES_DIR)
+    except Exception:
+        logging.exception("Art Series orientation check failed")
 
     state["last_run"] = time.strftime("%Y-%m-%d %H:%M:%S")
     save_state(state)

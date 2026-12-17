@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.9
+
+- **Eight more cards the right way up.** Satya, Aetherflux Genius; Thanos, the Mad Titan; Obscura Charm; Obscura Interceptor; Ragavan, Nimble Pilferer; Susur Secundi, Void Altar; Thrasta, Tempest's Roar and Yuriko, the Tiger's Shadow (their Art Series printings) had a hand-made rotation fix that turned them the wrong way. The next library refresh re-downloads and turns them correctly.
+
 ## 1.0.8
 
 - **Sideways and upside-down Art Series cards get fixed automatically.** Scryfall serves some Art Series art turned on its side or upside down, and new sets kept bringing more that the hand-made fix list didn't cover. The library refresh now compares each Art Series card (once) with the normal printing of the same art (trying every printing with the same name and artist when Scryfall doesn't link them) and turns it the right way up when another rotation clearly matches better. Each turn is logged. Tested against 105 cards with known answers: 28 of 30 sideways ones fixed, 1 wrongly turned.

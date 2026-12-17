@@ -304,7 +304,7 @@ MANUAL_ROTATION_OVERRIDES = {
     "3ee765ab": -90,  # Island (AFDN-22, Adam Paquette) - margin 0.533
     "534179fb": -90,  # Leonardo, Sewer Samurai (ATMT-20, Andrew Griffith) - margin 0.529
     "cdfadc86": -90,  # Petrified Field (AEOE-52, WFlemming Illustration) - margin 0.529
-    "d7707c05": 180,  # Thrasta, Tempest's Roar (AMH2-42, Randy Vargas) - margin 0.528
+    "d7707c05": -90,  # Thrasta, Tempest's Roar (AMH2-42, Randy Vargas) - margin 0.528; was 180, which left it upside down or sideways (checked by eye, Dec 2026)
     "357beb7b": 180,  # Divergent Equation (ASOS-7, Inkognit) - margin 0.527
     "5c1794a3": -90,  # Morphic Pool (AZNR-32, Steven Belledin) - margin 0.527
     "06102908": 180,  # Sunderflock (AECL-11, Caio Monteiro) - margin 0.526
@@ -384,7 +384,7 @@ MANUAL_ROTATION_OVERRIDES = {
     "f74619ee": -90,  # Bramble Sovereign (ACLB-59, Raluca Marinescu) - margin 0.451
     "c26289cb": -90,  # Plains (AOTJ-36, Salvatorre Zee Yazzie) - margin 0.448
     "4df937eb": 180,  # Old-Growth Educator (ASOS-20, Vincent Christiaens) - margin 0.447
-    "066139cc": 180,  # Ragavan, Nimble Pilferer (AMOM-74, Magali Villeneuve) - margin 0.443
+    "066139cc": -90,  # Ragavan, Nimble Pilferer (AMOM-74, Magali Villeneuve) - margin 0.443; was 180, which left it upside down or sideways (checked by eye, Dec 2026)
     "24bad11d": 180,  # Thanos, the Mad Titan (AMSH-5c, Björn Barends) - margin 0.441
     "3c83b41f": -90,  # Nefarious Imp (ACLB-19, Konstantin Porubov) - margin 0.44
     "454ffee2": -90,  # Baxter, Exzzperimental Zzientist (ATMT-51, Andrey Kuzinskiy) - margin 0.44
@@ -426,7 +426,7 @@ MANUAL_ROTATION_OVERRIDES = {
     "135275a1": -90,  # Brainstorm (ASTX-65, Justin Hernandez) - margin 0.404
     "9294c9ee": -90,  # Gray Slaad (ACLB-15, Piotr Foksowicz) - margin 0.404
     "f171b741": -90,  # Plains (ANEO-79, Amayagido) - margin 0.404
-    "08b3131e": 180,  # Susur Secundi, Void Altar (AEOE-33, Adam Paquette) - margin 0.401
+    "08b3131e": -90,  # Susur Secundi, Void Altar (AEOE-33, Adam Paquette) - margin 0.401; was 180, which left it upside down or sideways (checked by eye, Dec 2026)
     "621b2ac3": -90,  # Blast Zone (AEOE-48, William Phifer) - margin 0.401
     "37e8c61a": -90,  # Liliana of the Dark Realms (ABLB-51, Javier Charro) - margin 0.4
     "c77cddce": -90,  # Waste Not (AWOE-70, Benjamin Ee) - margin 0.399
@@ -492,7 +492,7 @@ MANUAL_ROTATION_OVERRIDES = {
     "2e802b79": -90,  # Galadriel's Dismissal (ALTC-10, Alexander Mokhov) - margin 0.35
     "6d78f29a": -90,  # Myrkul, Lord of Bones (ACLB-73, Mark A. Nelson) - margin 0.347
     "7a1502f5": 90,  # Flumph (AAFR-12, Brian Valeza) - margin 0.346
-    "68e71e91": 180,  # Obscura Interceptor (ASNC-74, Erin Vest) - margin 0.345
+    "68e71e91": -90,  # Obscura Interceptor (ASNC-74, Erin Vest) - margin 0.345; was 180, which left it upside down or sideways (checked by eye, Dec 2026)
     "69bcb2ea": -90,  # Urza, Lord High Artificer (ACMM-53, Grant Griffin) - margin 0.345
     "a00c2464": -90,  # Jace, the Perfected Mind (AONE-15, Chase Stone) - margin 0.342
     "3e3f37d4": -90,  # Forest (AMID-80, Alayna Danner) - margin 0.34
@@ -538,18 +538,18 @@ MANUAL_ROTATION_OVERRIDES = {
     "08d533f4": -90,  # Valley of Gorgoroth (ALTR-80, Hristo D. Chukov) - margin 0.302
     "5bb74a4c": -90,  # Scavenger Regent (ATDM-45, Allen Douglas) - margin 0.299
     "e4780e56": -90,  # Commander's Plate (ATMT-50, Filipe Pagliuso) - margin 0.299
-    "d306e0c4": 90,  # Satya, Aetherflux Genius (AMH3-26, Cosmin Podar) - margin 0.298
+    "d306e0c4": -90,  # Satya, Aetherflux Genius (AMH3-26, Cosmin Podar) - margin 0.298; was 90, which left it upside down or sideways (checked by eye, Dec 2026)
     "10860eec": -90,  # Rustvine Cultivator (AONE-75, JungShan) - margin 0.296
     "08824fe9": -90,  # Chardalyn Dragon (ACLB-9, Sergey Glushakov) - margin 0.292
     "1d612181": 90,  # Gix's Command (ABRO-32, Dominik Mayer) - margin 0.291
     "8ff581fc": -90,  # Start Your Engines! (ADFT-5, Josiah "Jo" Cameron) - margin 0.287
-    "840073f7": 180,  # Yuriko, the Tiger's Shadow (ACMM-62, Zara H) - margin 0.286
+    "840073f7": -90,  # Yuriko, the Tiger's Shadow (ACMM-62, Zara H) - margin 0.286; was 180, which left it upside down or sideways (checked by eye, Dec 2026)
     "fa204e4f": -90,  # Tekuthal, Inquiry Dominus (AONE-69, Dominik Mayer) - margin 0.285
     "32476fc4": -90,  # Titania, Protector of Argoth (AMH2-43, Iris Compiet) - margin 0.282
     "88300b27": -90,  # Glister Bairn (AECL-23, Nils Hamm) - margin 0.282
     "a11863a7": -90,  # Mordenkainen (AAFR-75, Donato Giancola) - margin 0.282
     "94dcb965": -90,  # Island (ADSK-28, Dan Mumford) - margin 0.279
-    "d6c30d60": 90,  # Thanos, the Mad Titan (AMSH-1c, Björn Barends) - margin 0.279
+    "d6c30d60": -90,  # Thanos, the Mad Titan (AMSH-1c, Björn Barends) - margin 0.279; was 90, which left it upside down or sideways (checked by eye, Dec 2026)
     "a58b3a20": -90,  # Ferrafor, Young Yew (AECL-47, Jesper Ejsing) - margin 0.277
     "b8670e49": 180,  # Thanos, the Mad Titan (AMSH-8c, Björn Barends) - margin 0.277
     "76090a45": -90,  # Hidetsugu, Devouring Chaos (ANEO-56, SENNSU) - margin 0.276
@@ -574,7 +574,7 @@ MANUAL_ROTATION_OVERRIDES = {
     "93fa8489": -90,  # Meek Attack (AECL-39, Matt Rockefeller) - margin 0.258
     "54e12165": -90,  # Warrior's Resolve (AFIC-24, Winona Nelson) - margin 0.257
     "36d2e995": -90,  # Island (AZNR-10, Adam Paquette) - margin 0.256
-    "828eec09": 90,  # Obscura Charm (ASNC-73, Jérémie Solomon) - margin 0.256
+    "828eec09": -90,  # Obscura Charm (ASNC-73, Jérémie Solomon) - margin 0.256; was 90, which left it upside down or sideways (checked by eye, Dec 2026)
     "bce25bcd": -90,  # Burst Lightning (ASOS-51, NekoshowguN) - margin 0.256
     "affaaa8c": 90,  # Lightning Bolt (ASTX-76, Anato Finnstark) - margin 0.253
     "4d919d14": -90,  # Far Fortune, End Boss (ADFT-2, Justine Jones) - margin 0.252

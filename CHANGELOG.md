@@ -4,7 +4,8 @@ Each release's notes on GitHub come from its section here.
 
 ## 1.0.9
 
-- **Eight more cards the right way up.** Satya, Aetherflux Genius; Thanos, the Mad Titan; Obscura Charm; Obscura Interceptor; Ragavan, Nimble Pilferer; Susur Secundi, Void Altar; Thrasta, Tempest's Roar and Yuriko, the Tiger's Shadow (their Art Series printings) had a hand-made rotation fix that turned them the wrong way. The next library refresh re-downloads and turns them correctly.
+- **Nine more cards the right way up.** Technodrome (ATMT-22) was sideways; its round, dark silhouette matches its normal printing about equally in every direction, so the automatic check left it.
+- **Eight cards the hand-made fix list turned wrong.** Satya, Aetherflux Genius; Thanos, the Mad Titan; Obscura Charm; Obscura Interceptor; Ragavan, Nimble Pilferer; Susur Secundi, Void Altar; Thrasta, Tempest's Roar and Yuriko, the Tiger's Shadow (their Art Series printings) had a hand-made rotation fix that turned them the wrong way. The next library refresh re-downloads and turns them correctly.
 
 ## 1.0.8
 

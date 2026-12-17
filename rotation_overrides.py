@@ -18,6 +18,7 @@ mtg_wallpapers.py).
 
 MANUAL_ROTATION_OVERRIDES = {
     "0f7587ed": 180,  # Leonardo, Sewer Samurai (ATMT art series) - art_crop ships upside-down
+    "86fa9672": -90,  # Technodrome (ATMT-22, Terry Dodson) - sideways; a dark round silhouette, so the automatic check can't tell (Dec 2026)
     # Batch below: landscape-shaped art_series art_crops with sideways
     # content (same class of bug as Leonardo above, but rotated -90 not
     # 180) - confirmed by fetching the raw art directly for two of these

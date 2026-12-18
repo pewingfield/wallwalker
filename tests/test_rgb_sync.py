@@ -104,9 +104,9 @@ def test_openrgb_prefers_direct_falls_back_to_static_skips_neither(monkeypatch):
     assert ram.pushed == [(10, 20, 30)] and fans.pushed == [(10, 20, 30)] and odd.pushed == []
 
     backend.stop()
-    # Original modes restored (as whole mode objects) along with the colors read at claim time.
-    assert ram.mode_calls[-1].name == "Rainbow" and fans.mode_calls[-1].name == "Breathing"
-    assert ram.restored_colors == [(9, 9, 9), (8, 8, 8)]
+    # No off profile: synced lights go off (black in the sync mode).
+    assert ram.mode_calls[-1] == "direct" and fans.mode_calls[-1] == "static"
+    assert ram.pushed[-1] == (0, 0, 0) and fans.pushed[-1] == (0, 0, 0)
     assert odd.mode_calls == []
 
 
@@ -308,7 +308,7 @@ def test_openrgb_excluded_devices_are_never_touched(monkeypatch):
     backend.push((5, 5, 5))
     backend.stop()
     assert razer.mode_calls == [] and razer.pushed == []
-    assert ram.pushed == [(5, 5, 5)]
+    assert ram.pushed == [(5, 5, 5), (0, 0, 0)]  # then off on release
 
 
 
@@ -326,21 +326,29 @@ def test_openrgb_release_prefers_off_profile(monkeypatch):
     assert ram.mode_calls == ["direct"]  # no per-device restore when the profile handled it
 
 
-def test_openrgb_release_falls_back_when_profile_missing(monkeypatch):
+def test_openrgb_release_turns_lights_off_when_profile_missing(monkeypatch):
+    ram = _Device(0, "Corsair Vengeance RGB DDR5", ["Direct", "Rainbow"], active=1)
+    board = _Device(1, "MSI board", ["Off", "Static", "Rainbow"], active=2)
+    backend = _openrgb_with(monkeypatch, [ram, board])
+    backend.start()
+    backend.client.profiles = [types.SimpleNamespace(name="Main")]
+    backend.client.update_profiles = lambda: None
+    backend.client.load_profile = lambda name: pytest.fail("should not load a missing profile")
+    backend.stop()
+    assert ram.mode_calls[-1] == "direct" and ram.pushed[-1] == (0, 0, 0)
+    assert board.mode_calls[-1].name == "Off"
+
+
+def test_openrgb_release_restore_option(monkeypatch):
     ram = _Device(0, "Corsair Vengeance RGB DDR5", ["Direct", "Rainbow"], active=1)
     backend = _openrgb_with(monkeypatch, [ram])
+    backend.release_without_profile = "restore"
     backend.start()
-    backend.client.profiles = [types.SimpleNamespace(name="Gaming")]
+    backend.client.profiles = []
     backend.client.update_profiles = lambda: None
-    order = []
-    backend.client.load_profile = lambda name: order.append(("profile", getattr(name, "name", name)))
-    ram_set_mode = ram.set_mode
-    ram.set_mode = lambda mode: (order.append(("restore", mode.name)), ram_set_mode(mode))
     backend.stop()
     assert ram.mode_calls[-1].name == "Rainbow"
-    # Restored first, then the profile is asked for by name anyway (a headless
-    # OpenRGB 1.x server can list no profiles yet still have the file).
-    assert order == [("restore", "Rainbow"), ("profile", "MTG Wallpapers Off")]
+    assert ram.restored_colors == [(9, 9, 9), (8, 8, 8)]  # whole mode plus the read-back colors
 
 
 @pytest.mark.parametrize("release, expect_none", [("delete", False), ("none_then_delete", True)])

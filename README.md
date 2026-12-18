@@ -136,13 +136,13 @@ Each Razer device is driven by exactly one of the two: Synapse when it's
 available, otherwise OpenRGB.
 
 **Your lighting when sync is off.** Turning sync off hands Razer back to
-Synapse. For everything OpenRGB drives, the dependable way to get your
-normal look back is an OpenRGB profile: open OpenRGB from the Start Menu
-with *Run as administrator* (end any running OpenRGB in Task Manager
-first), set each device how you like it, and save it with *Profiles -> Save
-Profile* as **`MTG Wallpapers Off`**. The app loads it every time sync turns
-off. Without that profile it restores what it can, but some controllers
-don't report their previous state.
+Synapse. The OpenRGB devices it synced go dark, so there's always a known
+result. To get a look of your own instead, save it as an OpenRGB profile
+named **`MTG Wallpapers Off`** in the OpenRGB that's running: the app loads
+it every time sync turns off. If you run the OpenRGB 1.1 service, it keeps
+its own profiles in `C:\Program Files\OpenRGB\service_config\profiles`,
+separate from the OpenRGB window's; the log line "isn't among the running
+OpenRGB's profiles" lists the ones it can see.
 
 **Tips**
 
@@ -204,11 +204,12 @@ the log says which line and the defaults are used.
 | `cascade_seconds` | `3` | Delay between monitors in cascade mode |
 | `dfc_pairs` | `true` | Double-faced cards: front on one monitor, back on the next |
 | `rgb_override_enabled` | `false` | RGB sync on/off (the tray toggle) |
-| `rgb_pause_fullscreen` | `true` | While a fullscreen game or app has focus, hand the OpenRGB devices back (to your *MTG Wallpapers Off* profile, or what they showed before) so the game's lighting or your own setup takes over; they're claimed again a few seconds after it closes. Razer devices already follow the app in focus through Synapse |
+| `rgb_pause_fullscreen` | `true` | While a fullscreen game or app has focus, hand the OpenRGB devices back (to your *MTG Wallpapers Off* profile, or dark without one) so the game's lighting or your own setup takes over; they're claimed again a few seconds after it closes. Razer devices already follow the app in focus through Synapse |
 | `led_saturationboost` | `1.4` | Makes LED colors more vivid than the art's average |
 | `razer_via` | `"auto"` | `"synapse"` or `"openrgb"` to force which one drives Razer devices |
 | `razer_release` | `"delete"` | `"none_then_delete"` if Synapse keeps showing the last color after sync turns off |
-| `openrgb_off_profile` | `"MTG Wallpapers Off"` | OpenRGB profile loaded when sync turns off |
+| `openrgb_off_profile` | `"MTG Wallpapers Off"` | OpenRGB profile loaded when sync turns off (or a fullscreen game takes over). It must be saved in the OpenRGB that's running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles` |
+| `openrgb_release` | `"off"` | With no such profile: `"off"` turns the synced lights off, `"restore"` puts back what OpenRGB read from each device (often not your real effect) |
 | `openrgb_modes` | `{}` | Per-device OpenRGB mode overrides, `{"Device name": "static"}` |
 | `openrgb_default_zone_size` | `60` | LEDs given to addressable zones left at 0 (`0` leaves them alone) |
 | `scryfall_follow` | `false` | Follow Scryfall on/off (the tray toggle) |

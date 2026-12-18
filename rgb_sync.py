@@ -117,6 +117,9 @@ class OpenRGBBackend:
         self.mode_overrides = {}   # {device name: mode}, see choose_mode
         # OpenRGB profile loaded on release, if it exists - see stop().
         self.off_profile = "MTG Wallpapers Off"
+        # With no off_profile in the running OpenRGB: "off" turns the claimed
+        # lights off; "restore" puts back what OpenRGB read at claim time.
+        self.release_without_profile = "off"
         self.default_zone_size = 60  # see size_unconfigured_zones; 0 disables
         self._saved_colors = {}
         self._retry_stop = threading.Event()
@@ -312,10 +315,10 @@ class OpenRGBBackend:
 
         OpenRGB 1.x started as a headless --server (how the on-demand task
         runs it) can list no profiles at all even though the file is in its
-        profiles folder. So when the name isn't listed, the caller restores
-        the read-back state and then asks for the profile by name anyway
-        (load_unlisted_off_profile): a server that has it applies it over
-        the restore, and one that doesn't ignores the request."""
+        profiles folder: the OpenRGB that answers may be a different
+        instance (e.g. the OpenRGB 1.1 service, which keeps its own
+        service_config folder). When the name isn't listed the caller turns
+        the claimed lights off instead (see release_without_profile)."""
         if not self.off_profile:
             return False
         try:
@@ -325,8 +328,7 @@ class OpenRGBBackend:
             log.debug("OpenRGB: couldn't list profiles: %s", exc)
             names = None
         if names is None or self.off_profile not in names:
-            log.info("OpenRGB: %r isn't in the profile list OpenRGB reports (%s) - restoring each device's "
-                     "read-back state, then asking for the profile by name anyway.",
+            log.info("OpenRGB: %r isn't among the running OpenRGB's profiles (%s)",
                      self.off_profile, ", ".join(map(repr, names)) if names else "none listed")
             return False
         try:
@@ -337,17 +339,46 @@ class OpenRGBBackend:
             log.warning("OpenRGB: couldn't load the %r profile: %s", self.off_profile, exc)
             return False
 
-    def load_unlisted_off_profile(self):
-        """Send the load request for off_profile without checking the list
-        (see _load_off_profile). Passing a Profile object makes
-        openrgb-python skip its own lookup in the (empty) list."""
-        if not self.off_profile:
-            return
-        try:
-            from openrgb.utils import Profile
-            self.client.load_profile(Profile(self.off_profile))
-        except Exception as exc:
-            log.debug("OpenRGB: unlisted profile load failed: %s", exc)
+    def _restore_read_back(self):
+        """Put each claimed device back in the mode and colors OpenRGB read
+        from it at claim time. Unreliable: many controllers don't report the
+        effect their vendor software set, so this can come back as a rainbow
+        cycle or lights off. Only used with openrgb_release "restore"."""
+        for device in self.client.devices:
+            mode = self._saved_modes.get(device.id)
+            if mode is None:
+                continue
+            try:
+                device.set_mode(mode)
+                colors = self._saved_colors.get(device.id)
+                if colors and len(colors) == len(device.leds):
+                    device.set_colors(colors)
+            except Exception as exc:
+                log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
+
+    def _lights_off(self):
+        """Turn the claimed devices' lights off: a known, predictable result
+        when there's no off profile, instead of whatever OpenRGB read back.
+        Only the devices Wallwalker claimed are touched (never the ones left
+        to Synapse). A device with an "Off" mode gets it; the rest stay in
+        the direct/static mode sync used, set to black."""
+        black = RGBColor(0, 0, 0)
+        turned = 0
+        for device in self.client.devices:
+            if device.id not in self._targets:
+                continue
+            try:
+                off = next((m for m in device.modes if m.name.lower() == "off"), None)
+                if off is not None:
+                    device.set_mode(off)
+                else:
+                    device.set_mode(self._targets[device.id])
+                    device.set_color(black)
+                turned += 1
+            except Exception as exc:
+                log.debug("OpenRGB: couldn't turn off %s: %s", device.name, exc)
+        log.info("OpenRGB: turned the lights off on %d device(s) (no %r profile in the running OpenRGB; "
+                 "save one there to choose what they show instead)", turned, self.off_profile)
 
     def detach(self):
         """Let go without handing anything back: the devices keep showing
@@ -369,18 +400,10 @@ class OpenRGBBackend:
             self.status = "off"
             return
         if not self._load_off_profile():
-            for device in self.client.devices:
-                mode = self._saved_modes.get(device.id)
-                if mode is None:
-                    continue
-                try:
-                    device.set_mode(mode)
-                    colors = self._saved_colors.get(device.id)
-                    if colors and len(colors) == len(device.leds):
-                        device.set_colors(colors)
-                except Exception as exc:
-                    log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
-            self.load_unlisted_off_profile()
+            if self.release_without_profile == "restore":
+                self._restore_read_back()
+            else:
+                self._lights_off()
         try:
             self.client.disconnect()
         except Exception:

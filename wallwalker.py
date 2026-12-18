@@ -104,6 +104,7 @@ DEFAULTS = {
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
+    "openrgb_release": "off",  # no such profile: "off" (lights off) or "restore" (OpenRGB's read-back state)
     "openrgb_default_zone_size": 60,  # LEDs given to addressable zones left at 0 (0 = don't touch)
     "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
     # Appearance (tray > Appearance...): drawn live over each card.
@@ -194,6 +195,7 @@ def configure_rgb(rgb, cfg):
     rgb.razer_via = cfg.get("razer_via", "auto")
     rgb.openrgb.mode_overrides = cfg.get("openrgb_modes") or {}
     rgb.openrgb.off_profile = cfg.get("openrgb_off_profile", "MTG Wallpapers Off")
+    rgb.openrgb.release_without_profile = cfg.get("openrgb_release", "off")
     rgb.openrgb.default_zone_size = cfg.get("openrgb_default_zone_size", 60)
     rgb.razer.release = cfg.get("razer_release", "delete")
     rgb.razer.handoff_path = HERE / "razer_session.json"

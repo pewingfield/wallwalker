@@ -118,9 +118,8 @@ Write-Host "  Registered (no trigger - the wallpaper host starts it when RGB syn
 Step "Starting OpenRGB"
 Start-ScheduledTask -TaskName $taskName
 Write-Host "  OpenRGB is starting in the background (no window). The first launch can take a minute while"
-Write-Host "  it installs its hardware driver and detects devices. To see which devices it found, or to"
-Write-Host "  save your 'sync off' look as the 'MTG Wallpapers Off' profile: end OpenRGB in Task Manager,"
-Write-Host "  open it from the Start Menu with 'Run as administrator', do that, then close it."
+Write-Host "  it installs its hardware driver and detects devices. When sync turns off, the synced lights"
+Write-Host "  go dark unless the running OpenRGB has a profile named 'MTG Wallpapers Off'."
 Write-Host ""
 Write-Host "Done. Turn on RGB sync from the Wallwalker tray icon." -ForegroundColor Green
 if ($Elevated) { Read-Host "Press Enter to close" | Out-Null }

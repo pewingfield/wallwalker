@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.11
+
+- **No more dark Razer gear after a restart.** Synapse can accept a color sent in the first seconds of a new session and still show its default, or nothing, until the next card a minute later. Wallwalker now sends the current color again 3, 6, 10 and 20 seconds after each Razer session opens.
+
 ## 1.0.10
 
 - **Lights stay on across updates.** Restarting for an update used to hand your lighting back (to the OpenRGB profile, or Synapse's own effects) and then take it again a few seconds later, so Razer and OpenRGB gear could drop out. Now a restart leaves the lights showing the current card and the new version picks them up. Synapse can also accept the restarted app's lighting yet keep showing its own default, so 20 seconds after a restart Wallwalker opens a fresh Razer session, the same as turning RGB sync off and on.

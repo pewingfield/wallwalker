@@ -528,3 +528,26 @@ def test_renew_razer_reopens_and_resends_the_color(sync):
     assert sync.razer.calls[:2] == [("stop",), ("start",)]
     assert sync.razer.calls[-1] == ("push", (9, 8, 7))
     assert ("stop",) not in sync.openrgb.calls
+
+
+def test_razer_resends_last_color_after_session_opens(monkeypatch):
+    calls = []
+    backend = rgb_sync.RazerChromaBackend()
+    monkeypatch.setattr(backend, "RESEND_AFTER_OPEN", (0,))
+    monkeypatch.setattr(backend, "SESSION_SETTLE_SECONDS", 0)
+
+    def fake_request(url, payload, method="POST"):
+        if url.endswith("/razer/chromasdk"):
+            return {"uri": "http://localhost:1/chromasdk"}
+        calls.append((url.rsplit("/", 1)[-1], payload.get("param", {}).get("color")))
+        return {"result": 0}
+
+    monkeypatch.setattr(backend, "_request", fake_request)
+    backend.start()
+    backend.push((1, 2, 3))
+    color = 1 | (2 << 8) | (3 << 16)
+    deadline = time.time() + 3
+    while time.time() < deadline and len([c for c in calls if c == ("keyboard", color)]) < 2:
+        time.sleep(0.05)
+    backend.stop()
+    assert len([c for c in calls if c == ("keyboard", color)]) >= 2  # the push, then the resend

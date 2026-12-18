@@ -417,6 +417,11 @@ class RazerChromaBackend:
     # A freshly registered session ignores effects for a moment while
     # Synapse wires it up; pushes wait out this much time after start().
     SESSION_SETTLE_SECONDS = 1.5
+    # ...but how long "a moment" is varies: Synapse has answered result 0 to
+    # a push 1.5-2 s after open and still shown its default (or nothing)
+    # until the next card a minute later. So the last color is sent again
+    # this many seconds after each session opens.
+    RESEND_AFTER_OPEN = (3, 6, 10, 20)
 
     def __init__(self, base_url=RAZER_CHROMA_BASE):
         self.base_url = base_url
@@ -426,6 +431,8 @@ class RazerChromaBackend:
         self._ready_at = 0.0
         self._logged_results = False
         self._reopen_after = None   # set while a lost session waits to be reopened
+        self._last_effect = None    # the last static effect pushed, for resends
+        self._opened_at = None
         self.status = "off"
         # How to hand Razer lighting back to Synapse on release:
         #   "delete"           - close the session (the documented way)
@@ -452,7 +459,8 @@ class RazerChromaBackend:
             self.status = "Synapse not reachable"
             return False
         if self.session_uri:
-            self._ready_at = time.monotonic() + self.SESSION_SETTLE_SECONDS
+            self._opened_at = time.monotonic()
+            self._ready_at = self._opened_at + self.SESSION_SETTLE_SECONDS
             self._logged_results = False
             self._start_heartbeat()
             self.status = "connected"
@@ -472,15 +480,33 @@ class RazerChromaBackend:
         self._heartbeat_stop.clear()
         uri = self.session_uri
 
+        opened = self._opened_at or time.monotonic()
+        resends = list(self.RESEND_AFTER_OPEN)
+
         def loop():
             while not self._heartbeat_stop.wait(1.0):
                 try:
                     self._request(f"{uri}/heartbeat", {}, method="PUT")
                 except Exception as exc:
                     log.debug("Razer heartbeat failed: %s", exc)
+                if resends and time.monotonic() - opened >= resends[0]:
+                    resends.pop(0)
+                    self._resend(uri)
 
         self._heartbeat_timer = threading.Thread(target=loop, daemon=True, name="razer_heartbeat")
         self._heartbeat_timer.start()
+
+    def _resend(self, uri):
+        """Re-apply the last color on a session that just opened (see
+        RESEND_AFTER_OPEN). Runs on the heartbeat thread."""
+        effect = self._last_effect
+        if not effect or uri != self.session_uri:
+            return
+        for endpoint in self.ENDPOINTS:
+            try:
+                self._request(f"{uri}/{endpoint}", effect, method="PUT")
+            except Exception as exc:
+                log.debug("Razer resend to %s failed: %s", endpoint, exc)
 
     REOPEN_SECONDS = 10
 
@@ -500,6 +526,7 @@ class RazerChromaBackend:
         r, g, b = rgb
         color = r | (g << 8) | (b << 16)  # Chroma packs color as 0x00BBGGRR
         effect = {"effect": "CHROMA_STATIC", "param": {"color": color}}
+        self._last_effect = effect
         # PUT creates AND applies the effect. POST on these endpoints only
         # pre-creates one and returns its id without showing it, which is
         # why the earlier POST version could report success and change nothing.

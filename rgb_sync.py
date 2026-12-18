@@ -303,12 +303,19 @@ class OpenRGBBackend:
             self._lost(last_exc)
 
     def _load_off_profile(self):
-        """True if an OpenRGB profile named off_profile exists and loaded.
+        """True if an OpenRGB profile named off_profile is listed and loaded.
         This is the reliable way to hand lighting back: OpenRGB can only
         restore what it read from each device at claim time, and many
         controllers don't report the effect their vendor software (MSI
         Center, iCUE, ...) set - restoring that read-back state is what
-        turned the case lights off and the RAM white on the first try."""
+        turned the case lights off and the RAM white on the first try.
+
+        OpenRGB 1.x started as a headless --server (how the on-demand task
+        runs it) can list no profiles at all even though the file is in its
+        profiles folder. So when the name isn't listed, the caller restores
+        the read-back state and then asks for the profile by name anyway
+        (load_unlisted_off_profile): a server that has it applies it over
+        the restore, and one that doesn't ignores the request."""
         if not self.off_profile:
             return False
         try:
@@ -316,11 +323,11 @@ class OpenRGBBackend:
             names = [getattr(p, "name", p) for p in (self.client.profiles or [])]
         except Exception as exc:
             log.debug("OpenRGB: couldn't list profiles: %s", exc)
-            return False
-        if self.off_profile not in names:
-            log.info("OpenRGB: no %r profile - restoring each device's read-back state instead. For a "
-                     "dependable 'sync off' look, set your lighting in OpenRGB and save it as that profile.",
-                     self.off_profile)
+            names = None
+        if names is None or self.off_profile not in names:
+            log.info("OpenRGB: %r isn't in the profile list OpenRGB reports (%s) - restoring each device's "
+                     "read-back state, then asking for the profile by name anyway.",
+                     self.off_profile, ", ".join(map(repr, names)) if names else "none listed")
             return False
         try:
             self.client.load_profile(self.off_profile)
@@ -329,6 +336,18 @@ class OpenRGBBackend:
         except Exception as exc:
             log.warning("OpenRGB: couldn't load the %r profile: %s", self.off_profile, exc)
             return False
+
+    def load_unlisted_off_profile(self):
+        """Send the load request for off_profile without checking the list
+        (see _load_off_profile). Passing a Profile object makes
+        openrgb-python skip its own lookup in the (empty) list."""
+        if not self.off_profile:
+            return
+        try:
+            from openrgb.utils import Profile
+            self.client.load_profile(Profile(self.off_profile))
+        except Exception as exc:
+            log.debug("OpenRGB: unlisted profile load failed: %s", exc)
 
     def detach(self):
         """Let go without handing anything back: the devices keep showing
@@ -361,6 +380,7 @@ class OpenRGBBackend:
                         device.set_colors(colors)
                 except Exception as exc:
                     log.debug("OpenRGB restore failed for %s: %s", device.name, exc)
+            self.load_unlisted_off_profile()
         try:
             self.client.disconnect()
         except Exception:

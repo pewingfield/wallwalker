@@ -332,9 +332,15 @@ def test_openrgb_release_falls_back_when_profile_missing(monkeypatch):
     backend.start()
     backend.client.profiles = [types.SimpleNamespace(name="Gaming")]
     backend.client.update_profiles = lambda: None
-    backend.client.load_profile = lambda name: pytest.fail("should not load a missing profile")
+    order = []
+    backend.client.load_profile = lambda name: order.append(("profile", getattr(name, "name", name)))
+    ram_set_mode = ram.set_mode
+    ram.set_mode = lambda mode: (order.append(("restore", mode.name)), ram_set_mode(mode))
     backend.stop()
     assert ram.mode_calls[-1].name == "Rainbow"
+    # Restored first, then the profile is asked for by name anyway (a headless
+    # OpenRGB 1.x server can list no profiles yet still have the file).
+    assert order == [("restore", "Rainbow"), ("profile", "MTG Wallpapers Off")]
 
 
 @pytest.mark.parametrize("release, expect_none", [("delete", False), ("none_then_delete", True)])

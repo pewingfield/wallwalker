@@ -1,0 +1,3 @@
+# Public keys trusted to sign Wallwalker releases (ssh-ed25519, one per line).
+# An update installs automatically only when its release tag is signed by
+# one of these. See README > Updates.

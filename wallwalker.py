@@ -53,7 +53,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 log = logging.getLogger("wallwalker")
 
 HERE = Path(__file__).resolve().parent
-UPDATE_CHECK_HOURS = 6
+UPDATE_CHECK_HOURS = 1
 try:
     __version__ = (HERE / "VERSION").read_text(encoding="utf-8").strip()
 except OSError:
@@ -93,7 +93,9 @@ DEFAULTS = {
     "rgb_pause_fullscreen": True,   # hand OpenRGB devices back while a fullscreen game/app has focus
     "led_saturationboost": 1.4,
     "pin_strategy": "auto",  # see pin_all(); only worth changing when troubleshooting
-    "update_checks": True,       # look for updates on GitHub every few hours and say so (never installs by itself)
+    "update_checks": True,       # look for updates on GitHub every hour and say so
+    "auto_update": True,         # install releases signed with a trusted key (release_signing_keys) on their own
+    "auto_update_delay_minutes": 5,  # warning before a signed update installs (put off while a fullscreen app has focus)
     "scryfall_follow": False,    # show the card you're viewing on Scryfall (tray: Follow Scryfall)
     "scryfall_target": "primary",  # primary | all
     # Loopback ports tried in order for the Follow Scryfall extension's
@@ -269,7 +271,7 @@ def watch_config(on_change, poll_seconds=5):
 # Files whose change means the running host is out of date (wallwalker
 # imports mtg_wallpapers, which imports rotation_overrides).
 CODE_FILES = ("wallwalker.py", "host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py", "frames.py",
-              "stream.py", "updater.py")
+              "stream.py", "updater.py", "signing.py", "razer_broadcast.py")
 
 
 class CodeWatcher:
@@ -331,7 +333,7 @@ def validate_code():
     a syntax error or a newly required package that isn't installed yet
     is caught before restarting into it."""
     try:
-        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater"], cwd=HERE,
+        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater, signing, razer_broadcast"], cwd=HERE,
                              timeout=120)
     except Exception as exc:
         return False, f"couldn't run the check: {exc}"
@@ -1879,7 +1881,7 @@ class StreamWorker:
 
 
 # ---------------------------------------------------------------------------
-# Updates: check and prompt, never install unasked
+# Updates: signed releases install on their own, the rest wait to be asked
 # ---------------------------------------------------------------------------
 
 class UpdateWorker:
@@ -1945,6 +1947,11 @@ class UpdateWorker:
             return
         if info:
             log.info("Update available: %s (%s)", info["label"], info["detail"])
+            if info.get("signed"):
+                log.info("Update %s is signed by a trusted key", info["label"])
+            elif info.get("kind") == "release":
+                log.info("Update %s isn't signed (%s) - it waits for Install update", info["label"],
+                         info.get("unsigned_reason") or "no signature")
         elif manual:
             self.post(("notify", "You're up to date."))
         self.post(("update_found", info))
@@ -3187,13 +3194,32 @@ def main():
         elif name == "update_found":
             info = action[1]
             state["update"] = info
-            if info and info["id"] != state.get("update_notified"):
+            auto = bool(info and info.get("signed") and not info.get("blocked")
+                        and state["cfg"].get("auto_update", True) and not state.get("updating"))
+            if auto and state.get("auto_update_for") != info["id"]:
+                state["auto_update_for"] = info["id"]
+                delay = max(0, float(state["cfg"].get("auto_update_delay_minutes", 5)))
+                notify(f"Wallwalker {info['label']} (signed) installs in {delay:g} minute{'s' if delay != 1 else ''}: "
+                       f"{info['detail'][:100]}")
+                root.after(int(delay * 60000), lambda i=info: UI_ACTIONS.put(("update_auto", i)))
+            elif info and info["id"] != state.get("update_notified") and not auto:
                 state["update_notified"] = info["id"]
                 if info.get("blocked"):
                     notify(f"Update available ({info['label']}), but {info['blocked']}.")
                 else:
                     notify(f"Update available: {info['label']} - {info['detail'][:120]}. Right-click the icon to "
                            "review (What's new...) or install it.")
+        elif name == "update_auto":
+            info = action[1]
+            if state.get("update") is None or state["update"].get("id") != info["id"] or state.get("updating"):
+                pass   # already installed, or superseded by a newer check
+            elif state.get("fullscreen"):
+                log.info("Signed update %s waits: a fullscreen app has focus", info["label"])
+                root.after(10 * 60000, lambda i=info: UI_ACTIONS.put(("update_auto", i)))
+            else:
+                log.info("Installing update %s (signed, automatic)", info["label"])
+                notify(f"Installing update {info['label']}...")
+                update_worker.install(info)
         elif name == "update_review":
             if state.get("update"):
                 import webbrowser
@@ -3582,6 +3608,7 @@ def main():
             if flipped is not None:
                 log.info("Fullscreen app %s%s", "detected" if flipped else "gone",
                          f" ({why})" if flipped and why else "")
+                state["fullscreen"] = flipped
                 rgb_worker.set_paused(flipped)
 
     threading.Thread(target=watch_fullscreen, daemon=True, name="watch_fullscreen").start()

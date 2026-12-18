@@ -8,17 +8,21 @@ Update checks and installs for both kinds of install:
     installs by downloading that release's zip and copying it over the
     install folder, leaving user files (config, logs, caches) alone.
 
-Deliberately check-and-prompt only: nothing here runs on a timer to
-install anything. The host notifies, offers a link to review exactly what
-changed, and installs only when the user picks "Install update" - an
-auto-updater would turn a compromised GitHub account into code running on
-every install. Both kinds report which files changed so the host can
-install new Python packages before restarting into the new code. Commands and HTTP go
+Signed releases install on their own; everything else waits for the user.
+A release counts as signed only when its tag carries an SSH signature from
+a key listed in this install's release_signing_keys (see signing.py) - a
+key that lives on the publisher's own computer, not on GitHub. Its code is
+then downloaded by the signed commit's hash, so a compromised GitHub
+account can't swap in other code: without the key it can only publish
+unsigned releases, which still need "Install update". Both kinds report
+which files changed so the host can install new Python packages before
+restarting into the new code. Commands and HTTP go
 through injectable callables so this is testable without git, GitHub or
 a network.
 """
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -26,8 +30,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import signing
+
 REPO = "pewingfield/wallwalker"
-RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+API = f"https://api.github.com/repos/{REPO}"
+RELEASES_API = f"{API}/releases/latest"
 USER_AGENT = f"wallwalker-updater (+https://github.com/{REPO})"
 
 # Never overwritten by a zip update: the user's settings, logs, transient
@@ -146,11 +153,46 @@ class ReleaseUpdater:
         if parse_version(tag) <= parse_version(self.version):
             return None
         asset = next((a for a in release.get("assets", []) if a.get("name", "").endswith(".zip")), None)
-        if asset is None:
-            raise UpdateError(f"release {tag} has no .zip asset")
-        return {"kind": "release", "id": tag, "label": tag, "detail": (release.get("name") or tag),
+        info = {"kind": "release", "id": tag, "label": tag, "detail": (release.get("name") or tag),
                 "review_url": release.get("html_url") or f"https://github.com/{REPO}/releases/tag/{tag}",
-                "url": asset["browser_download_url"], "blocked": None}
+                "url": asset["browser_download_url"] if asset else None, "blocked": None,
+                "signed": False, "unsigned_reason": None}
+        try:
+            commit = self.verify_tag(tag)
+        except Exception as exc:
+            info["unsigned_reason"] = str(exc)
+        else:
+            # The signed commit's own contents, by hash - not the release
+            # asset, which anyone with access to the repo could replace.
+            info.update(signed=True, commit=commit, url=f"{API}/zipball/{commit}")
+        if info["url"] is None:
+            raise UpdateError(f"release {tag} has no .zip asset and isn't signed")
+        return info
+
+    def verify_tag(self, tag):
+        """The commit hash a release tag points to, if the tag is signed by a
+        trusted key. Raises (with the reason) otherwise. GitHub's own
+        "verified" flag is ignored: the signature is checked here, against
+        the keys this install ships with."""
+        keys = signing.load_keys(self.repo_dir)
+        if not keys:
+            raise signing.SignatureError("this install has no release signing keys")
+        if not re.fullmatch(r"v?\d+(\.\d+){0,2}", tag):
+            raise signing.SignatureError(f"unexpected tag name {tag!r}")
+        ref = json.loads(self.fetch(f"{API}/git/ref/tags/{tag}"))
+        obj = ref.get("object") or {}
+        if obj.get("type") != "tag":
+            raise signing.SignatureError("the tag isn't an annotated (signable) tag")
+        tag_obj = json.loads(self.fetch(f"{API}/git/tags/{obj['sha']}"))
+        verification = tag_obj.get("verification") or {}
+        payload, signature = verification.get("payload"), verification.get("signature")
+        if not payload or not signature:
+            raise signing.SignatureError("the tag isn't signed")
+        signing.verify_sshsig(signature, payload.encode("utf-8"), keys)
+        fields = signing.parse_tag_payload(payload)
+        if fields.get("tag") != tag or fields.get("type") != "commit" or not re.fullmatch(r"[0-9a-f]{40}", fields.get("object", "")):
+            raise signing.SignatureError("the signed tag doesn't match the release")
+        return fields["object"]
 
     def apply(self, info):
         """Downloads the release zip and copies it over the install folder.
@@ -163,6 +205,11 @@ class ReleaseUpdater:
             # Release zips have one top-level folder ("wallwalker/..."): strip it.
             tops = {n.split("/", 1)[0] for n in names}
             strip = len(tops) == 1 and all("/" in n for n in names)
+            if info.get("signed"):
+                version_name = next((n for n in names if (n.split("/", 1)[1] if strip else n) == "VERSION"), None)
+                version = zf.read(version_name).decode("utf-8", "replace").strip() if version_name else ""
+                if parse_version(version) != parse_version(info["id"]):
+                    raise UpdateError(f"the signed code says version {version or '?'}, not {info['id']}")
             for name in names:
                 rel = name.split("/", 1)[1] if strip else name
                 if not rel or rel.split("/", 1)[0] in PRESERVE or ".." in Path(rel).parts:

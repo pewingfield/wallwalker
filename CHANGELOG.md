@@ -4,6 +4,7 @@ Each release's notes on GitHub come from its section here.
 
 ## 1.0.15
 
+- **Signed updates install themselves.** Release tags are now signed with a key that only exists on the publisher's computer. When a new release's signature checks out against the key built into your install, Wallwalker installs it on its own a few minutes after a notification (never while a fullscreen game has focus), downloading exactly the signed code. Someone who took over the GitHub account couldn't use this to push code: without the key, a release is unsigned and still waits for *Install update*. Updates are also checked every hour now instead of every six. Turn automatic installs off with `"auto_update": false`.
 - **OpenRGB devices follow your Razer lighting when they're not showing cards.** With RGB sync off, or while a fullscreen game has focus, the RAM, motherboard and other OpenRGB devices now show the color Synapse is showing, live: your Synapse effect normally, and a Chroma game's lighting while you play. This uses Razer's Chroma Broadcast (the feed Hue, Nanoleaf and partner RGB software use), which comes with Synapse's Chroma Connect module. If it isn't available they go dark as in 1.0.14. Turn it off with `"rgb_follow_razer": false`.
 
 ## 1.0.14

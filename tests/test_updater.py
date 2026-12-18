@@ -1,6 +1,7 @@
 """updater.py with fake git / fake GitHub - no network, no real git."""
 import io
 import json
+from pathlib import Path
 import types
 import zipfile
 
@@ -156,3 +157,87 @@ def test_git_updater_against_real_git(tmp_path):
     assert sorted(changed) == ["host_app.py", "requirements-host.txt"] and updater.needs_packages(changed)
     assert (install / "host_app.py").read_text() == "v2"
     assert u.check() is None
+
+
+# --- Signed releases ---------------------------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SIGNED_TAG = (FIXTURES / "signed_tag_v1.2.0.txt").read_text(encoding="utf-8")
+SIGNED_COMMIT = "866ecbb0e78e1c480991cd2ffb8a70552fff88f9"
+
+
+def _signed_github(tag="v1.2.0", raw_tag=SIGNED_TAG, zip_bytes=None, ref_type="tag"):
+    import signing
+    payload, signature = signing.split_signed_tag(raw_tag)
+    release = {"tag_name": tag, "name": f"Wallwalker {tag}", "html_url": "https://github.com/x/releases/tag/" + tag,
+               "assets": [{"name": "w.zip", "browser_download_url": "https://dl/asset.zip"}]}
+    seen = []
+
+    def fetch(url, accept=None):
+        seen.append(url)
+        if url == updater.RELEASES_API:
+            return json.dumps(release).encode()
+        if url == f"{updater.API}/git/ref/tags/{tag}":
+            return json.dumps({"object": {"type": ref_type, "sha": "t" * 40}}).encode()
+        if url == f"{updater.API}/git/tags/" + "t" * 40:
+            return json.dumps({"verification": {"verified": False, "payload": payload, "signature": signature}}).encode()
+        if url == f"{updater.API}/zipball/{SIGNED_COMMIT}":
+            return zip_bytes
+        raise AssertionError(url)
+    fetch.seen = seen
+    return fetch
+
+
+def _trust(folder, key_file="test_signing_key.pub"):
+    (Path(folder) / "release_signing_keys").write_text(
+        "# trusted\n" + (FIXTURES / key_file).read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def test_signed_release_uses_the_signed_commit(tmp_path):
+    _trust(tmp_path)
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github()).check()
+    assert info["signed"] and info["commit"] == SIGNED_COMMIT
+    assert info["url"] == f"{updater.API}/zipball/{SIGNED_COMMIT}"   # not the replaceable release asset
+
+
+def test_untrusted_key_or_no_keys_means_unsigned(tmp_path):
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github()).check()
+    assert not info["signed"] and "no release signing keys" in info["unsigned_reason"]
+    _trust(tmp_path, "other_key.pub")
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github()).check()
+    assert not info["signed"] and "doesn't trust" in info["unsigned_reason"]
+    assert info["url"] == "https://dl/asset.zip"
+
+
+def test_tampered_or_mismatched_tag_is_unsigned(tmp_path):
+    _trust(tmp_path)
+    tampered = SIGNED_TAG.replace(SIGNED_COMMIT, "0" * 40)
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github(raw_tag=tampered)).check()
+    assert not info["signed"] and "doesn't match" in info["unsigned_reason"]
+    # A valid signature for a different tag name (replayed onto a new release)
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github(tag="v1.3.0")).check()
+    assert not info["signed"]
+    # A lightweight tag can't carry a signature
+    info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github(ref_type="commit")).check()
+    assert not info["signed"]
+
+
+def test_signed_apply_checks_the_version_inside(tmp_path):
+    _trust(tmp_path)
+    good = _release_zip({"VERSION": "1.2.0\n", "host_app.py": "new"})
+    fetch = _signed_github(zip_bytes=good)
+    u = updater.ReleaseUpdater(tmp_path, "1.0.0", fetch)
+    assert "host_app.py" in u.apply(u.check())
+    bad = _release_zip({"VERSION": "1.1.0\n", "host_app.py": "evil"})
+    u = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github(zip_bytes=bad))
+    with pytest.raises(updater.UpdateError, match="not v1.2.0"):
+        u.apply(u.check())
+
+
+def test_ed25519_rejects_wrong_message():
+    import signing
+    keys = [signing.parse_public_key((FIXTURES / "test_signing_key.pub").read_text())]
+    payload, sig = signing.split_signed_tag(SIGNED_TAG)
+    assert signing.verify_sshsig(sig, payload.encode(), keys)
+    with pytest.raises(signing.SignatureError):
+        signing.verify_sshsig(sig, payload.encode() + b"x", keys)

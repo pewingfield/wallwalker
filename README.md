@@ -175,13 +175,31 @@ search, e.g. `"set:dsk"` or `"t:dragon"`. Switch with `install.bat -Full` or
 
 ## Updates
 
-The app checks GitHub every few hours and tells you when there's an
-update. **It never installs one by itself.** *What's new...* in the tray
-opens exactly what changed (the release notes, or the commits for a git
-install) so you can review it first; *Install update* applies it, installs
-any new packages, checks the new version starts, and restarts. Your
-settings, logs and caches are left alone. Turn checking off with
-`"update_checks": false`.
+The app checks GitHub every hour. What happens next depends on whether
+the release is **signed**:
+
+- **Signed** releases install on their own, a few minutes after a
+  notification (`auto_update_delay_minutes`, and never while a fullscreen
+  game has focus). Each release tag is signed with an SSH key that lives
+  only on the publisher's computer; the app checks the signature against the
+  key(s) in `release_signing_keys`, then downloads that exact signed commit
+  by its hash. GitHub's own "Verified" badge isn't used, so someone who
+  took over the GitHub account still couldn't push code to you: without the
+  key, all they can publish is an unsigned release.
+- **Unsigned** releases (and git installs) wait for you: *What's new...*
+  opens exactly what changed, and *Install update* applies it.
+
+Either way the update installs any new packages, checks the new version
+starts, and restarts; your settings, logs and caches are left alone. Turn
+off automatic installs with `"auto_update": false`, or checking altogether
+with `"update_checks": false`.
+
+**Publishing a signed release** (maintainers): create a key once with
+`ssh-keygen -t ed25519 -f ~/.ssh/wallwalker_release -C "Wallwalker releases"`
+(use a passphrase), put the `.pub` line in `release_signing_keys`, then tag
+with `git -c gpg.format=ssh -c user.signingkey=~/.ssh/wallwalker_release.pub tag -s vX.Y.Z -m "Wallwalker X.Y.Z"`
+and push the tag. A release signed by a key that isn't in an install's
+`release_signing_keys` is treated as unsigned there.
 
 ## Settings
 
@@ -218,7 +236,9 @@ the log says which line and the defaults are used.
 | `scryfall_follow` | `false` | Follow Scryfall on/off (the tray toggle) |
 | `scryfall_target` | `"primary"` | `"all"` to show followed cards on every monitor |
 | `scryfall_ports` | `[8766, 18766, 28766, 38766]` | Local ports tried for the browser extension (must match `browser-extension/background.js`) |
-| `update_checks` | `true` | Look for updates every few hours |
+| `update_checks` | `true` | Look for updates every hour |
+| `auto_update` | `true` | Install releases signed with a trusted key (see [Updates](#updates)) on their own |
+| `auto_update_delay_minutes` | `5` | Warning before a signed update installs |
 | `overlay_name` / `overlay_artist` / `overlay_set_symbol` / `overlay_mana_cost` | `true` | What's drawn over each card (tray -> *Appearance...* sets all the `overlay_` settings) |
 | `overlay_caption_corner` | `"bottom-right"` | Where the name and artist go: `"bottom-right"`, `"bottom-left"`, `"top-right"`, `"top-left"` |
 | `overlay_mana_corner` | `"top-right"` | Where the mana cost goes (same choices; in the same corner it sits next to the name) |

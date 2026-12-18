@@ -460,9 +460,51 @@ _FONT_CANDIDATES = [
 ]
 
 
-def _get_font(size):
+# Segoe UI / Arial have no Chinese, Japanese or Korean glyphs, so a credit
+# like "李铁" (Portal's Chinese printings) drew as empty boxes. Text with
+# those scripts uses a Windows CJK font instead, picked per script so
+# Japanese and Korean get their own shapes.
+_CJK_FONTS = {
+    "ko": [r"C:\Windows\Fonts\malgun.ttf"],
+    "ja": [r"C:\Windows\Fonts\YuGothM.ttc", r"C:\Windows\Fonts\meiryo.ttc", r"C:\Windows\Fonts\msgothic.ttc"],
+    "zh": [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simsun.ttc"],
+}
+_CJK_FALLBACK = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\YuGothM.ttc", r"C:\Windows\Fonts\malgun.ttf",
+                 "/System/Library/Fonts/PingFang.ttc",
+                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+
+
+def _cjk_script(text):
+    """'ko', 'ja' or 'zh' if text has Hangul, kana or Han characters, else None."""
+    script = None
+    for ch in text or "":
+        o = ord(ch)
+        if 0xAC00 <= o <= 0xD7AF or 0x1100 <= o <= 0x11FF or 0x3130 <= o <= 0x318F:
+            return "ko"
+        if 0x3040 <= o <= 0x30FF:
+            return "ja"
+        if 0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF or 0xF900 <= o <= 0xFAFF:
+            script = script or "zh"
+    return script
+
+
+def _get_font(size, text=""):
     if not HAS_PIL:
         return None
+    script = _cjk_script(text)
+    if script:
+        key = (size, script)
+        if key not in _FONT_CACHE:
+            _FONT_CACHE[key] = None
+            for path in _CJK_FONTS[script] + _CJK_FALLBACK:
+                if os.path.exists(path):
+                    try:
+                        _FONT_CACHE[key] = ImageFont.truetype(path, size)
+                        break
+                    except (OSError, IOError):
+                        continue
+        if _FONT_CACHE[key] is not None:
+            return _FONT_CACHE[key]
     if size in _FONT_CACHE:
         return _FONT_CACHE[size]
     for path in _FONT_CANDIDATES:
@@ -1296,6 +1338,14 @@ def rotate_wallpaper(path, angle):
     os.replace(tmp, path)
 
 
+def _lead_artist(artist):
+    """The first credited artist. Scryfall splits a shared credit across an
+    Art Series card's faces ("Leinil Francis Yu" on the front, "Sunny Gho"
+    on the back) while the normal printing keeps "Leinil Francis Yu & Sunny
+    Gho", so matching on the full credit missed it."""
+    return (artist or "").split(" & ")[0].strip().lower()
+
+
 def fix_art_series_orientation(cards, state, images_dir):
     """Check each Art Series wallpaper (once) against its normal
     printing's art and turn it if it's sideways or upside down."""
@@ -1309,7 +1359,7 @@ def fix_art_series_orientation(cards, state, images_dir):
             else:
                 if tgt.get("illustration_id"):
                     siblings_by_illustration.setdefault(tgt["illustration_id"], tgt["filename"])
-                siblings_by_name.setdefault((tgt["name"], tgt["artist"]), []).append(tgt["filename"])
+                siblings_by_name.setdefault((tgt["name"], _lead_artist(tgt["artist"])), []).append(tgt["filename"])
     turned = 0
     for tgt in art_series:
         name = tgt["filename"]
@@ -1320,7 +1370,7 @@ def fix_art_series_orientation(cards, state, images_dir):
         # same name and artist (an artist can paint a card more than once -
         # the best-matching one is the same art).
         candidates = [siblings_by_illustration.get(tgt.get("illustration_id"))] + \
-            siblings_by_name.get((tgt["name"], tgt["artist"]), [])
+            siblings_by_name.get((tgt["name"], _lead_artist(tgt["artist"])), [])
         candidates = [c for c in dict.fromkeys(candidates) if c and (images_dir / c).exists()]
         if not path.exists() or not candidates:
             continue   # checked once both are downloaded
@@ -1473,11 +1523,11 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
     rows = []
     name = info.get("name") or ""
     if s["name"] and name:
-        rows.append(_text_tile(name, _get_font(name_size)))
+        rows.append(_text_tile(name, _get_font(name_size, name)))
     parts, nudges = [], {}
     artist = info.get("artist") or ""
     if s["artist"] and artist:
-        parts.append(_text_tile(f"- {artist}", _get_font(artist_size)))
+        parts.append(_text_tile(f"- {artist}", _get_font(artist_size, artist)))
     if s["set_symbol"] and info.get("set"):
         symbol = set_symbol_image(info["set"], info.get("rarity") or "common", int(artist_size * SET_ICON_SCALE))
         if symbol:

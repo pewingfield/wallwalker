@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.12
+
+- **Chinese, Japanese and Korean artist names show properly.** Credits like 李铁 (Portal's Chinese printings) drew as empty boxes because the caption font has no such characters; they now use the matching Windows font (Microsoft YaHei, Yu Gothic or Malgun Gothic).
+- **More sideways Art Series cards found.** When an artist credit is shared (e.g. "Leinil Francis Yu & Sunny Gho"), Scryfall splits it across the Art Series card's two faces, so the orientation check never found the normal printing to compare with. It now matches on the first credited artist. Thor, God of Thunder (AMSH-26) was one of these; the next library refresh turns it and any others.
+
 ## 1.0.11
 
 - **No more dark Razer gear after a restart.** Synapse can accept a color sent in the first seconds of a new session and still show its default, or nothing, until the next card a minute later. Wallwalker now sends the current color again 3, 6, 10 and 20 seconds after each Razer session opens.

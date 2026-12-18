@@ -1984,7 +1984,6 @@ def main():
         logging.info("Updated the displayed name in %d wallpaper(s)", renamed)
 
     todo, rerenders = [], []
-    rerender_pending = state.get("rerender_pending", False)
     info_patch_pending = state.get("info_patch_pending", False)
     patched = patch_failed = 0
     expected_files = set()
@@ -1995,19 +1994,23 @@ def main():
             if not dest.exists() or dest.stat().st_size < 1000:
                 todo.append(tgt)
                 continue
-            if not (rerender_pending or info_patch_pending):
-                continue
+            # Every run, not only while a migration is flagged: an old file
+            # with its overlay burned in (no card info) that slipped through
+            # a migration would otherwise stay forever - drawn as it is,
+            # ignoring the Appearance settings. Reading the header of each
+            # file takes a couple of seconds for the whole library.
             info = read_card_info(dest)
             schema = parse_schema((info or {}).get("schema"))
             if schema < parse_schema(RENDER_SCHEMA):
-                if rerender_pending:
-                    rerenders.append({**tgt, "replace": True})
+                rerenders.append({**tgt, "replace": True})
             elif info_patch_pending and schema < parse_schema(INFO_SCHEMA):
                 if patch_card_info(dest, {**info, **card_info_fields(tgt), "schema": INFO_SCHEMA}):
                     patched += 1
                 else:
                     patch_failed += 1
     todo += rerenders  # new cards first
+    if rerenders:
+        logging.info("%d wallpaper(s) are from an older version (overlay burned in) - downloading them again", len(rerenders))
     if info_patch_pending:
         logging.info("Updated the card info in %d wallpaper(s) (%d failed, retried next run)", patched, patch_failed)
         if not patch_failed:

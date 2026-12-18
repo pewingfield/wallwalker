@@ -61,6 +61,11 @@ class Effect(ctypes.Structure):
                 ("CL4", ctypes.c_uint32), ("CL5", ctypes.c_uint32), ("IsAppSpecific", ctypes.c_int32)]
 
 
+# RzErrors.h codes seen from Init
+RZRESULT_SUCCESS = 0
+RZRESULT_ALREADY_INITIALIZED = 1247
+RZRESULT_RESOURCE_DISABLED = 4309   # accepted, but switched off in Synapse's Connect list
+
 CALLBACK = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_ubyte, ctypes.c_void_p)
 
 
@@ -131,6 +136,7 @@ class ChromaBroadcast:
             log.warning("Razer follow: the Chroma Broadcast DLL lacks %s", exc)
             return False
         accepted = None
+        disabled = False
         for app_id, label in APP_IDS:
             try:
                 result = dll.Init(GUID.parse(app_id))
@@ -138,9 +144,18 @@ class ChromaBroadcast:
                 log.warning("Razer follow: Init failed (%s)", exc)
                 result = None
             log.info("Razer follow: Chroma Broadcast Init as %s -> %s", label, result)
-            if result == 0:
+            if result in (RZRESULT_SUCCESS, RZRESULT_ALREADY_INITIALIZED):
                 accepted = label
                 break
+            if result == RZRESULT_RESOURCE_DISABLED:
+                # Synapse knows the app but its Connect toggle is off. Keep
+                # listening: broadcasts start as soon as it's switched on.
+                accepted, disabled = label, True
+                break
+            try:
+                dll.UnInit()   # a failed Init can still leave the DLL initialized
+            except Exception:
+                pass
         if accepted is None:
             self.status = "Synapse refused Chroma Broadcast"
             log.warning("Razer follow: Synapse didn't accept any app ID - OpenRGB devices go dark when sync is off")
@@ -155,8 +170,13 @@ class ChromaBroadcast:
                 pass
             return False
         self.dll = dll
-        self.status = "waiting for Synapse"
-        log.info("Razer follow: listening to Chroma Broadcast (as %s)", accepted)
+        if disabled:
+            self.status = "switched off in Synapse (Connect)"
+            log.warning("Razer follow: listening, but Synapse has Chroma Broadcast switched off for %r - turn it on "
+                        "in Synapse > Connect (Chroma Connect apps) to have OpenRGB devices follow Razer", accepted)
+        else:
+            self.status = "waiting for Synapse"
+            log.info("Razer follow: listening to Chroma Broadcast (as %s)", accepted)
         return True
 
     def _handle(self, kind, data):

@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.16
+
+- **Razer follow works once it's switched on in Synapse.** Synapse answered Wallwalker's Chroma Broadcast request with "switched off" (its Connect toggle for the app), and 1.0.15 took that as a refusal and gave up. Wallwalker now keeps listening, so turning the app on under Synapse > Connect starts the follow right away, and the log says which toggle to flip.
+- First update meant to install on its own: it's signed, so a 1.0.15 install picks it up within the hour and installs it a few minutes after a notification.
+
 ## 1.0.15
 
 - **Signed updates install themselves.** Release tags are now signed with a key that only exists on the publisher's computer. When a new release's signature checks out against the key built into your install, Wallwalker installs it on its own a few minutes after a notification (never while a fullscreen game has focus), downloading exactly the signed code. Someone who took over the GitHub account couldn't use this to push code: without the key, a release is unsigned and still waits for *Install update*. Updates are also checked every hour now instead of every six. Turn automatic installs off with `"auto_update": false`.

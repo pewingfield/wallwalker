@@ -618,6 +618,22 @@ class RgbSync:
             self.enabled = enabled
             return self.enabled
 
+    def renew_razer(self):
+        """Close and reopen the Razer session. Synapse sometimes accepts a
+        session opened right after an app restart yet keeps showing its own
+        lighting (every call still answers 'ok'); a fresh session, as
+        turning sync off and on gives, brings it back."""
+        with self._lock:
+            if not self.enabled or not getattr(self.razer, "session_uri", None):
+                return
+            try:
+                self.razer.stop()
+                if self.razer.start() and getattr(self, "_last_rgb", None):
+                    self.razer.push(self._last_rgb)
+                log.info("Razer Chroma: session renewed after the restart")
+            except Exception:
+                log.exception("Renewing the Razer session failed")
+
     def detach(self):
         """For a restart: drop both backends without releasing them (see
         the backends' detach)."""
@@ -664,6 +680,7 @@ class RgbSync:
         with self._lock:
             if not self.enabled:
                 return
+            self._last_rgb = rgb
             for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
                 try:
                     backend.push(rgb)

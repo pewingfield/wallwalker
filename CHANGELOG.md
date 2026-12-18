@@ -4,7 +4,7 @@ Each release's notes on GitHub come from its section here.
 
 ## 1.0.10
 
-- **Lights stay on across updates.** Restarting for an update used to hand your lighting back (to the OpenRGB profile, or Synapse's own effects) and then take it again a few seconds later, so Razer and OpenRGB gear could drop out. Now a restart leaves the lights showing the current card and the new version picks them up.
+- **Lights stay on across updates.** Restarting for an update used to hand your lighting back (to the OpenRGB profile, or Synapse's own effects) and then take it again a few seconds later, so Razer and OpenRGB gear could drop out. Now a restart leaves the lights showing the current card and the new version picks them up. Synapse can also accept the restarted app's lighting yet keep showing its own default, so 20 seconds after a restart Wallwalker opens a fresh Razer session, the same as turning RGB sync off and on.
 
 ## 1.0.9
 

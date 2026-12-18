@@ -510,3 +510,15 @@ def test_detach_leaves_the_lights_for_a_restart(sync):
     assert ("stop",) not in sync.razer.calls and ("stop",) not in sync.openrgb.calls
     assert sync.razer.calls[-1] == ("detach",) and sync.openrgb.calls[-1] == ("detach",)
     assert not sync.enabled
+
+
+def test_renew_razer_reopens_and_resends_the_color(sync):
+    sync.set_enabled(True)
+    sync.razer.session_uri = "http://localhost:1/chromasdk"
+    sync.push((9, 8, 7))
+    sync.razer.calls.clear()
+    sync.razer.start = lambda: (sync.razer.calls.append(("start",)), True)[1]
+    sync.renew_razer()
+    assert sync.razer.calls[:2] == [("stop",), ("start",)]
+    assert sync.razer.calls[-1] == ("push", (9, 8, 7))
+    assert ("stop",) not in sync.openrgb.calls

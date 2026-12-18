@@ -500,3 +500,13 @@ def test_enabling_while_paused_waits_for_the_pause_to_end(sync):
     assert ("start",) not in sync.openrgb.calls and ("start",) in sync.razer.calls
     sync.set_paused(False)
     assert sync.openrgb.calls[-1] == ("start",)
+
+
+def test_detach_leaves_the_lights_for_a_restart(sync):
+    sync.set_enabled(True)
+    sync.razer.detach = lambda: sync.razer.calls.append(("detach",))
+    sync.openrgb.detach = lambda: sync.openrgb.calls.append(("detach",))
+    sync.detach()
+    assert ("stop",) not in sync.razer.calls and ("stop",) not in sync.openrgb.calls
+    assert sync.razer.calls[-1] == ("detach",) and sync.openrgb.calls[-1] == ("detach",)
+    assert not sync.enabled

@@ -330,6 +330,20 @@ class OpenRGBBackend:
             log.warning("OpenRGB: couldn't load the %r profile: %s", self.off_profile, exc)
             return False
 
+    def detach(self):
+        """Let go without handing anything back: the devices keep showing
+        the last color. For a restart (an update) - the next instance takes
+        them over a few seconds later, so the lights don't flash."""
+        self._retry_stop.set()
+        if self.client:
+            try:
+                self.client.disconnect()
+            except Exception:
+                pass
+        self.client = None
+        self._saved_modes, self._saved_colors, self._targets = {}, {}, {}
+        self.status = "off"
+
     def stop(self):
         self._retry_stop.set()
         if not self.client:
@@ -496,6 +510,17 @@ class RazerChromaBackend:
         self._heartbeat_timer = None
         self.session_uri = None
 
+    def detach(self):
+        """Stop the heartbeat but leave the session (and its colors) in
+        place; Synapse drops it once the heartbeat lapses, by which time a
+        restarted instance has its own. Avoids the lights going dark across
+        a restart."""
+        self._reopen_after = None
+        self._heartbeat_stop.set()
+        self._heartbeat_timer = None
+        self.session_uri = None
+        self.status = "off"
+
     def stop(self):
         self._reopen_after = None
         self._heartbeat_stop.set()
@@ -592,6 +617,20 @@ class RgbSync:
                         log.exception("%s backend failed to stop", name)
             self.enabled = enabled
             return self.enabled
+
+    def detach(self):
+        """For a restart: drop both backends without releasing them (see
+        the backends' detach)."""
+        with self._lock:
+            if not self.enabled:
+                return
+            for backend in (self.razer, self.openrgb):
+                try:
+                    getattr(backend, "detach", backend.stop)()
+                except Exception:
+                    log.exception("RGB detach failed")
+            self.enabled = False
+            log.info("RGB sync: handed over to the restarted app (lights left as they are)")
 
     def set_paused(self, paused):
         """While a fullscreen game has focus, give the OpenRGB devices back

@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.10
+
+- **Lights stay on across updates.** Restarting for an update used to hand your lighting back (to the OpenRGB profile, or Synapse's own effects) and then take it again a few seconds later, so Razer and OpenRGB gear could drop out. Now a restart leaves the lights showing the current card and the new version picks them up.
+
 ## 1.0.9
 
 - **Leftover old-style wallpapers get redone.** A few files from before 1.0 still had the card name drawn into the image, so they ignored the Appearance settings (e.g. the name bottom-right when you'd picked top-right). Every refresh now finds any such file and downloads it again in the current format.

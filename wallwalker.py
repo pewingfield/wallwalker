@@ -1747,11 +1747,16 @@ class RgbWorker:
             except Exception:
                 log.exception("RGB %s failed", kind)
 
-    def close(self, timeout=8):
-        """Finish whatever's queued, then release the devices synchronously."""
+    def close(self, timeout=8, keep_lights=False):
+        """Finish whatever's queued, then release the devices synchronously
+        - or, for a restart, leave them showing the current card for the
+        next instance to take over."""
         self._queue.put(self._STOP)
         self._thread.join(timeout)
-        self.rgb.set_enabled(False)
+        if keep_lights:
+            self.rgb.detach()
+        else:
+            self.rgb.set_enabled(False)
 
 
 # ---------------------------------------------------------------------------
@@ -2933,7 +2938,7 @@ def main():
     stopping = {"done": False}
     locals_holder = {}
 
-    def shutdown():
+    def shutdown(restarting=False):
         if stopping["done"]:
             return
         stopping["done"] = True
@@ -2944,7 +2949,7 @@ def main():
         server = locals_holder.get("scryfall_server")
         if server is not None:
             threading.Thread(target=server.shutdown, daemon=True).start()
-        rgb_worker.close()
+        rgb_worker.close(keep_lights=restarting)
         if tray["icon"] is not None:
             try:
                 tray["icon"].stop()
@@ -3217,7 +3222,7 @@ def main():
         elif name == "restart":
             log.info("Restarting (%s)", action[1])
             relaunch()
-            shutdown()
+            shutdown(restarting=True)
         elif name == "quit":
             shutdown()
 

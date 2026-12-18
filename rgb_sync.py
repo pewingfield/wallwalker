@@ -432,6 +432,9 @@ class RazerChromaBackend:
         self._logged_results = False
         self._reopen_after = None   # set while a lost session waits to be reopened
         self._last_effect = None    # the last static effect pushed, for resends
+        # Where detach() leaves the live session's URI for the restarted
+        # app to adopt (set by wallwalker; None disables the handoff).
+        self.handoff_path = None
         self._opened_at = None
         self.status = "off"
         # How to hand Razer lighting back to Synapse on release:
@@ -448,7 +451,48 @@ class RazerChromaBackend:
         with urllib.request.urlopen(req, timeout=3) as resp:
             return json.loads(resp.read())
 
+    HANDOFF_MAX_AGE = 30   # seconds; Synapse drops a session ~15 s after its last heartbeat anyway
+
+    def _adopt_handoff(self):
+        """Take over the session a restarting Wallwalker left behind. Opening
+        a new one instead makes Synapse show its default lighting until the
+        new session's colors take, which in practice is anywhere from a
+        second to a minute; adopting keeps the card color on the whole time."""
+        path = self.handoff_path
+        if not path:
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        try:
+            path.unlink()
+        except Exception:
+            pass
+        uri = data.get("uri")
+        if not uri or time.time() - float(data.get("at", 0)) > self.HANDOFF_MAX_AGE:
+            return False
+        try:
+            resp = self._request(f"{uri}/heartbeat", {}, method="PUT")
+        except Exception as exc:
+            log.info("Razer Chroma: the previous session is gone (%s) - opening a new one", exc)
+            return False
+        if not isinstance(resp, dict) or "tick" not in resp:
+            log.info("Razer Chroma: the previous session didn't answer (%r) - opening a new one", resp)
+            return False
+        self.session_uri = uri
+        self._opened_at = time.monotonic()
+        self._ready_at = 0.0   # already live: no settle wait
+        self._logged_results = False
+        self._last_effect = data.get("effect") or self._last_effect
+        self._start_heartbeat()
+        self.status = "connected"
+        log.info("Razer Chroma: took over the previous session at %s", uri)
+        return True
+
     def start(self):
+        if self._adopt_handoff():
+            return True
         try:
             resp = self._request(f"{self.base_url}/razer/chromasdk", self.APP_INFO)
             self.session_uri = resp.get("uri")
@@ -561,7 +605,16 @@ class RazerChromaBackend:
         """Stop the heartbeat but leave the session (and its colors) in
         place; Synapse drops it once the heartbeat lapses, by which time a
         restarted instance has its own. Avoids the lights going dark across
-        a restart."""
+        a restart.
+
+        The URI goes to handoff_path so the restarted app adopts this same
+        session (see _adopt_handoff) instead of opening a new one."""
+        if self.session_uri and self.handoff_path:
+            try:
+                self.handoff_path.write_text(json.dumps(
+                    {"uri": self.session_uri, "at": time.time(), "effect": self._last_effect}), encoding="utf-8")
+            except Exception as exc:
+                log.debug("Razer handoff write failed: %s", exc)
         self._reopen_after = None
         self._heartbeat_stop.set()
         self._heartbeat_timer = None
@@ -664,22 +717,6 @@ class RgbSync:
                         log.exception("%s backend failed to stop", name)
             self.enabled = enabled
             return self.enabled
-
-    def renew_razer(self):
-        """Close and reopen the Razer session. Synapse sometimes accepts a
-        session opened right after an app restart yet keeps showing its own
-        lighting (every call still answers 'ok'); a fresh session, as
-        turning sync off and on gives, brings it back."""
-        with self._lock:
-            if not self.enabled or not getattr(self.razer, "session_uri", None):
-                return
-            try:
-                self.razer.stop()
-                if self.razer.start() and getattr(self, "_last_rgb", None):
-                    self.razer.push(self._last_rgb)
-                log.info("Razer Chroma: session renewed after the restart")
-            except Exception:
-                log.exception("Renewing the Razer session failed")
 
     def detach(self):
         """For a restart: drop both backends without releasing them (see

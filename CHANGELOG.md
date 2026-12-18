@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.13
+
+- **Razer lights hold the card color through updates.** A restart used to open a new Synapse session, and Synapse shows its default lighting for a new session until that session's colors take, which could take a few seconds or a minute. The restarted app now takes over the session the old one was using, so nothing changes on your devices. The 20-second session renewal from 1.0.10 is gone, since it opened a new session too.
+
 ## 1.0.12
 
 - **Chinese, Japanese and Korean artist names show properly.** Credits like 李铁 (Portal's Chinese printings) drew as empty boxes because the caption font has no such characters; they now use the matching Windows font (Microsoft YaHei, Yu Gothic or Malgun Gothic).

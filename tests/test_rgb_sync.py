@@ -518,18 +518,6 @@ def test_detach_leaves_the_lights_for_a_restart(sync):
     assert not sync.enabled
 
 
-def test_renew_razer_reopens_and_resends_the_color(sync):
-    sync.set_enabled(True)
-    sync.razer.session_uri = "http://localhost:1/chromasdk"
-    sync.push((9, 8, 7))
-    sync.razer.calls.clear()
-    sync.razer.start = lambda: (sync.razer.calls.append(("start",)), True)[1]
-    sync.renew_razer()
-    assert sync.razer.calls[:2] == [("stop",), ("start",)]
-    assert sync.razer.calls[-1] == ("push", (9, 8, 7))
-    assert ("stop",) not in sync.openrgb.calls
-
-
 def test_razer_resends_last_color_after_session_opens(monkeypatch):
     calls = []
     backend = rgb_sync.RazerChromaBackend()
@@ -551,3 +539,57 @@ def test_razer_resends_last_color_after_session_opens(monkeypatch):
         time.sleep(0.05)
     backend.stop()
     assert len([c for c in calls if c == ("keyboard", color)]) >= 2  # the push, then the resend
+
+
+def _razer_with(monkeypatch, tmp_path, heartbeat):
+    calls = []
+    backend = rgb_sync.RazerChromaBackend()
+    backend.handoff_path = tmp_path / "razer_session.json"
+    monkeypatch.setattr(backend, "SESSION_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(backend, "RESEND_AFTER_OPEN", ())
+
+    def fake_request(url, payload, method="POST"):
+        calls.append(url)
+        if url.endswith("/razer/chromasdk"):
+            return {"uri": "http://localhost:2/new"}
+        if url.endswith("/heartbeat"):
+            return heartbeat(url)
+        return {"result": 0}
+
+    monkeypatch.setattr(backend, "_request", fake_request)
+    return backend, calls
+
+
+def test_razer_restart_adopts_the_previous_session(monkeypatch, tmp_path):
+    old, _ = _razer_with(monkeypatch, tmp_path, lambda url: {"tick": 1})
+    old.start()
+    old.push((1, 2, 3))
+    old.detach()
+    assert old.handoff_path.exists()
+
+    new, calls = _razer_with(monkeypatch, tmp_path, lambda url: {"tick": 2})
+    assert new.start()
+    assert new.session_uri == "http://localhost:2/new"  # the old one, kept
+    assert not any(c.endswith("/razer/chromasdk") for c in calls)  # no new session opened
+    assert not new.handoff_path.exists()
+    assert new._last_effect["param"]["color"] == 1 | (2 << 8) | (3 << 16)
+    new.stop()
+
+
+def test_razer_ignores_a_dead_or_stale_handoff(monkeypatch, tmp_path):
+    import json as _json
+    path = tmp_path / "razer_session.json"
+    path.write_text(_json.dumps({"uri": "http://localhost:3/old", "at": time.time()}))
+
+    def dead(url):
+        raise OSError("gone")
+    new, calls = _razer_with(monkeypatch, tmp_path, dead)
+    assert new.start()
+    assert new.session_uri == "http://localhost:2/new"
+
+    path.write_text(_json.dumps({"uri": "http://localhost:3/old", "at": time.time() - 600}))
+    new2, calls2 = _razer_with(monkeypatch, tmp_path, lambda url: {"tick": 1})
+    new2.start()
+    assert new2.session_uri == "http://localhost:2/new"
+    assert not any("localhost:3" in c for c in calls2)
+    new.stop(); new2.stop()

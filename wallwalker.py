@@ -196,6 +196,7 @@ def configure_rgb(rgb, cfg):
     rgb.openrgb.off_profile = cfg.get("openrgb_off_profile", "MTG Wallpapers Off")
     rgb.openrgb.default_zone_size = cfg.get("openrgb_default_zone_size", 60)
     rgb.razer.release = cfg.get("razer_release", "delete")
+    rgb.razer.handoff_path = HERE / "razer_session.json"
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
 UI_ACTIONS = queue.Queue()
@@ -1710,8 +1711,6 @@ class RgbWorker:
     def set_paused(self, paused):
         self._queue.put(("pause", bool(paused)))
 
-    def renew_razer(self):
-        self._queue.put(("renew_razer", None))
 
     _STOP = object()
 
@@ -1741,8 +1740,6 @@ class RgbWorker:
                     self.rgb.set_enabled(value)
                     if self.on_status:
                         self.on_status(self.rgb.status(), value)
-                elif kind == "renew_razer":
-                    self.rgb.renew_razer()
                 elif kind == "pause":
                     self.rgb.set_paused(value)
                     if self.on_status:
@@ -2866,11 +2863,6 @@ def main():
     configure_rgb(rgb, cfg)
     rgb_worker = RgbWorker(rgb, on_status=lambda st, enabled: UI_ACTIONS.put(("rgb_status", st, enabled)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
-    if restarted:
-        # See RgbSync.renew_razer: after a restart Synapse can sit on its
-        # own lighting despite accepting the new session. The last color
-        # is re-sent on the next card change.
-        threading.Timer(20, rgb_worker.renew_razer).start()
 
     monitors = list_monitors()
     log.info("Monitors: %s", monitors)

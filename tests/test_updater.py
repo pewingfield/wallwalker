@@ -181,7 +181,7 @@ def _signed_github(tag="v1.2.0", raw_tag=SIGNED_TAG, zip_bytes=None, ref_type="t
             return json.dumps({"object": {"type": ref_type, "sha": "t" * 40}}).encode()
         if url == f"{updater.API}/git/tags/" + "t" * 40:
             return json.dumps({"verification": {"verified": False, "payload": payload, "signature": signature}}).encode()
-        if url == f"{updater.API}/zipball/{SIGNED_COMMIT}":
+        if url == f"https://codeload.github.com/{updater.REPO}/zip/{SIGNED_COMMIT}":
             return zip_bytes
         raise AssertionError(url)
     fetch.seen = seen
@@ -197,7 +197,7 @@ def test_signed_release_uses_the_signed_commit(tmp_path):
     _trust(tmp_path)
     info = updater.ReleaseUpdater(tmp_path, "1.0.0", _signed_github()).check()
     assert info["signed"] and info["commit"] == SIGNED_COMMIT
-    assert info["url"] == f"{updater.API}/zipball/{SIGNED_COMMIT}"   # not the replaceable release asset
+    assert info["url"] == f"https://codeload.github.com/{updater.REPO}/zip/{SIGNED_COMMIT}"   # not the replaceable asset
 
 
 def test_untrusted_key_or_no_keys_means_unsigned(tmp_path):

@@ -164,7 +164,9 @@ class ReleaseUpdater:
         else:
             # The signed commit's own contents, by hash - not the release
             # asset, which anyone with access to the repo could replace.
-            info.update(signed=True, commit=commit, url=f"{API}/zipball/{commit}")
+            # codeload directly: api.github.com/.../zipball answers 415 to the
+            # Accept header 1.0.15 sent, which broke its first signed install.
+            info.update(signed=True, commit=commit, url=f"https://codeload.github.com/{REPO}/zip/{commit}")
         if info["url"] is None:
             raise UpdateError(f"release {tag} has no .zip asset and isn't signed")
         return info
@@ -198,7 +200,7 @@ class ReleaseUpdater:
         """Downloads the release zip and copies it over the install folder.
         Returns the files that changed. Files in PRESERVE are never touched;
         files that no longer exist in the release are left in place."""
-        data = self.fetch(info["url"], accept="application/octet-stream")
+        data = self.fetch(info["url"], accept="*/*")
         changed = []
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = [n for n in zf.namelist() if not n.endswith("/")]

@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.17
+
+- **Signed updates download properly.** 1.0.15 and 1.0.16 verified the signature correctly but then asked GitHub for the code in a way GitHub's API rejects ("HTTP Error 415"), so the install failed and the old version kept running. They now download from GitHub's archive server. A 1.0.15 or 1.0.16 install needs this one update done by hand (see the release notes); after that, signed updates install on their own.
+
 ## 1.0.16
 
 - **Razer follow works once it's switched on in Synapse.** Synapse answered Wallwalker's Chroma Broadcast request with "switched off" (its Connect toggle for the app), and 1.0.15 took that as a refusal and gave up. Wallwalker now keeps listening, so turning the app on under Synapse > Connect starts the follow right away, and the log says which toggle to flip.

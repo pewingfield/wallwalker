@@ -698,6 +698,7 @@ class RgbSync:
         self.broadcast = None
         self.follower = None
         self.following = False
+        self.openrgb_leave = []   # device-name fragments OpenRGB must not touch (config openrgb_leave)
 
     def set_enabled(self, enabled):
         enabled = bool(enabled)
@@ -724,7 +725,7 @@ class RgbSync:
                     except Exception:
                         log.exception("Razer Chroma backend failed to start")
                 synapse_owns_razer = via == "synapse" or (via == "auto" and razer_live)
-                self.openrgb.exclude = is_razer if synapse_owns_razer else None
+                self.openrgb.exclude = self._exclude_for(synapse_owns_razer)
                 if via == "auto" and not razer_live:
                     log.info("Synapse didn't grant a Chroma session - Razer devices will be driven through OpenRGB")
                 retry = getattr(self.openrgb, "retry_in_background", None)
@@ -830,6 +831,19 @@ class RgbSync:
             except Exception:
                 log.exception("OpenRGB backend failed to %s", "release" if paused else "start")
 
+    def _exclude_for(self, synapse_owns_razer):
+        """Which OpenRGB devices to leave alone: Razer ones when Synapse
+        drives them, plus any named in openrgb_leave (e.g. a motherboard
+        Synapse already drives through Chroma Connect's MSI Mystic Light)."""
+        leave = [n.lower() for n in (self.openrgb_leave or []) if n]
+        if not leave:
+            return is_razer if synapse_owns_razer else None
+
+        def exclude(device):
+            name = (getattr(device, "name", "") or "").lower()
+            return (synapse_owns_razer and is_razer(device)) or any(n in name for n in leave)
+        return exclude
+
     # --- Follow Razer ---------------------------------------------------
 
     def enable_follow(self, broadcast_factory=None):
@@ -864,7 +878,7 @@ class RgbSync:
         want = self._follow_live() and (not self.enabled or self.paused)
         if want and not self.following:
             if getattr(self.openrgb, "client", None) is None:
-                self.openrgb.exclude = is_razer   # Synapse owns the Razer devices
+                self.openrgb.exclude = self._exclude_for(True)   # Synapse owns the Razer devices
                 try:
                     if not self.openrgb.start():
                         return

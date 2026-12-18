@@ -701,3 +701,14 @@ def test_broadcast_color_helpers():
     assert rb.pick_color([0] * 5) == (0, 0, 0)
     g = rb.GUID.parse("8FB61199-44F5-4C53-A706-747373A21796")
     assert g.Data1 == 0x8FB61199 and list(g.Data4) == [0xA7, 0x06, 0x74, 0x73, 0x73, 0xA2, 0x17, 0x96]
+
+
+def test_openrgb_leave_skips_named_devices():
+    sync = rgb_sync.RgbSync()
+    sync.openrgb_leave = ["MSI"]
+    ex = sync._exclude_for(True)
+    dev = lambda name: types.SimpleNamespace(name=name)
+    assert ex(dev("MSI MAG X670E TOMAHAWK WIFI (MS-7E12)"))
+    assert not ex(dev("Corsair Vengeance RGB DDR5"))
+    sync.openrgb_leave = []
+    assert sync._exclude_for(False) is None

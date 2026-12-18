@@ -106,7 +106,8 @@ DEFAULTS = {
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
-    "rgb_follow_razer": True,  # not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
+    "openrgb_leave": [],  # OpenRGB device-name fragments to leave alone, e.g. ["MSI"] when Synapse drives the board
+    "rgb_follow_razer": False,  # experimental: not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
     "openrgb_release": "off",  # no such profile: "off" (lights off) or "restore" (OpenRGB's read-back state)
     "openrgb_default_zone_size": 60,  # LEDs given to addressable zones left at 0 (0 = don't touch)
     "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
@@ -202,6 +203,7 @@ def configure_rgb(rgb, cfg):
     rgb.openrgb.default_zone_size = cfg.get("openrgb_default_zone_size", 60)
     rgb.razer.release = cfg.get("razer_release", "delete")
     rgb.razer.handoff_path = HERE / "razer_session.json"
+    rgb.openrgb_leave = list(cfg.get("openrgb_leave") or [])
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
 UI_ACTIONS = queue.Queue()
@@ -2873,7 +2875,7 @@ def main():
     configure_rgb(rgb, cfg)
     rgb_worker = RgbWorker(rgb, on_status=lambda st, enabled: UI_ACTIONS.put(("rgb_status", st, enabled)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
-    if cfg.get("rgb_follow_razer", True) and sys.platform == "win32":
+    if cfg.get("rgb_follow_razer", False) and sys.platform == "win32":
         # Off the UI thread: the Broadcast DLL's Init can take a moment.
         threading.Thread(target=rgb.enable_follow, daemon=True, name="razer_follow_init").start()
 

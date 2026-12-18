@@ -148,17 +148,20 @@ class ChromaBroadcast:
                 accepted = label
                 break
             if result == RZRESULT_RESOURCE_DISABLED:
-                # Synapse knows the app but its Connect toggle is off. Keep
-                # listening: broadcasts start as soon as it's switched on.
-                accepted, disabled = label, True
-                break
+                # Seen with these developer IDs on Synapse 4: the app never
+                # shows in the Chroma Connect list (so there's no toggle to
+                # turn on), and RegisterEventNotification then blocks
+                # forever. Broadcast needs an app ID Razer has registered.
+                log.info("Razer follow: Synapse has Chroma Broadcast disabled for %s", label)
             try:
                 dll.UnInit()   # a failed Init can still leave the DLL initialized
             except Exception:
                 pass
+            continue
         if accepted is None:
             self.status = "Synapse refused Chroma Broadcast"
-            log.warning("Razer follow: Synapse didn't accept any app ID - OpenRGB devices go dark when sync is off")
+            log.warning("Razer follow: Synapse didn't accept Wallwalker for Chroma Broadcast (it needs an app ID "
+                        "registered with Razer) - OpenRGB devices go dark when sync is off")
             return False
         result = dll.RegisterEventNotification(self._callback)
         if result != 0:

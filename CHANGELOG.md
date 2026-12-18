@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.18
+
+- **Leave a device to Synapse.** New `openrgb_leave` setting: OpenRGB devices whose name contains one of its entries are never touched. Use it for a motherboard Synapse already drives through Chroma Connect (e.g. `["MSI"]` for MSI Mystic Light): it then follows your Razer lighting everywhere, card colors included, since those go through Synapse too.
+- **Razer follow is off by default.** Synapse 4 reports Chroma Broadcast as disabled for the developer app IDs Wallwalker can use, and never lists them under Chroma Connect, so there's nothing to switch on: it needs an app ID registered with Razer. 1.0.16-1.0.17 also left a background thread stuck waiting on Synapse in that case; that's fixed. The setting (`rgb_follow_razer`) stays for if that changes.
+
 ## 1.0.17
 
 - **Signed updates download properly.** 1.0.15 and 1.0.16 verified the signature correctly but then asked GitHub for the code in a way GitHub's API rejects ("HTTP Error 415"), so the install failed and the old version kept running. They now download from GitHub's archive server. A 1.0.15 or 1.0.16 install needs this one update done by hand (see the release notes); after that, signed updates install on their own.

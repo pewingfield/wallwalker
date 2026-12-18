@@ -692,6 +692,12 @@ class RgbSync:
         self.enabled = False
         self.paused = False   # a fullscreen game has focus: OpenRGB devices handed back meanwhile
         self._lock = threading.Lock()
+        # Follow Razer: while not syncing card colors (sync off, or a
+        # fullscreen game in focus), the OpenRGB devices show the color
+        # Synapse is broadcasting. See enable_follow.
+        self.broadcast = None
+        self.follower = None
+        self.following = False
 
     def set_enabled(self, enabled):
         enabled = bool(enabled)
@@ -705,6 +711,11 @@ class RgbSync:
             # of sync with reality - that's the "always safe to call,
             # never half-claimed" guarantee the class docstring makes.
             if enabled:
+                if self.following:
+                    # The devices are already claimed (following Razer):
+                    # card colors take over from the next push.
+                    self.following = False
+                    self.openrgb.release_follow_claim = True
                 via = self.razer_via if self.razer_via in self.RAZER_VIA else "auto"
                 razer_live = False
                 if via != "openrgb":
@@ -718,8 +729,12 @@ class RgbSync:
                     log.info("Synapse didn't grant a Chroma session - Razer devices will be driven through OpenRGB")
                 retry = getattr(self.openrgb, "retry_in_background", None)
                 try:
+                    already = getattr(self.openrgb, "release_follow_claim", False)
+                    self.openrgb.release_follow_claim = False
                     if self.paused:
                         pass   # claimed when the pause ends
+                    elif already and getattr(self.openrgb, "client", None) is not None:
+                        self.openrgb.status = "connected"
                     elif (not self.openrgb.start() and retry
                             and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP):
                         # Not up yet (sync turned on at logon, before OpenRGB
@@ -733,18 +748,39 @@ class RgbSync:
                     reason = getattr(self.razer, "status", "")
                     self.razer.status = "via OpenRGB" + (f" (Synapse: {reason})" if via == "auto" and reason else "")
             else:
-                for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+                try:
+                    self.razer.stop()
+                except Exception:
+                    log.exception("Razer Chroma backend failed to stop")
+                if self._follow_live() and getattr(self.openrgb, "client", None) is not None:
+                    self.following = True   # keep the OpenRGB devices, now showing Synapse's colors
+                    self.openrgb.status = "following Razer"
+                    log.info("RGB sync: off - OpenRGB devices now follow your Razer lighting")
+                    self.follower.resend()
+                else:
                     try:
-                        backend.stop()
+                        self.openrgb.stop()
                     except Exception:
-                        log.exception("%s backend failed to stop", name)
+                        log.exception("OpenRGB backend failed to stop")
             self.enabled = enabled
+            if not enabled:
+                self._update_follow()
             return self.enabled
 
     def detach(self):
         """For a restart: drop both backends without releasing them (see
         the backends' detach)."""
         with self._lock:
+            if self.following:
+                self.following = False
+                try:
+                    self.openrgb.detach()
+                except Exception:
+                    log.exception("RGB detach failed")
+            if self.broadcast:
+                self.broadcast.stop()
+            if self.follower:
+                self.follower.stop()
             if not self.enabled:
                 return
             for backend in (self.razer, self.openrgb):
@@ -770,10 +806,21 @@ class RgbSync:
             if not self.enabled:
                 return
             try:
-                if paused:
+                if paused and self._follow_live() and getattr(self.openrgb, "client", None) is not None:
+                    self.following = True
+                    self.openrgb.status = "following Razer (fullscreen app)"
+                    log.info("RGB sync: fullscreen app in focus - OpenRGB devices follow your Razer lighting")
+                    self.follower.resend()
+                elif paused:
                     self.openrgb.stop()
                     self.openrgb.status = "handed back (fullscreen app)"
                     log.info("RGB sync: fullscreen app in focus - OpenRGB devices handed back")
+                elif self.following:
+                    self.following = False
+                    self.openrgb.status = "connected"
+                    log.info("RGB sync: fullscreen app gone - back to card colors")
+                    if getattr(self, "_last_rgb", None):
+                        self.openrgb.push(self._last_rgb)
                 else:
                     log.info("RGB sync: fullscreen app gone - taking the OpenRGB devices back")
                     if not self.openrgb.start() and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP:
@@ -783,12 +830,92 @@ class RgbSync:
             except Exception:
                 log.exception("OpenRGB backend failed to %s", "release" if paused else "start")
 
+    # --- Follow Razer ---------------------------------------------------
+
+    def enable_follow(self, broadcast_factory=None):
+        """Start listening to Synapse's Chroma Broadcast (see
+        razer_broadcast). Returns False if it isn't available; the OpenRGB
+        devices then go dark when not syncing, as before."""
+        from razer_broadcast import ChromaBroadcast, Follower
+        self.follower = Follower(self._follow_push)
+        self.follower.start()
+        factory = broadcast_factory or ChromaBroadcast
+        self.broadcast = factory(on_color=self.follower.offer, on_live=self._on_live)
+        if not self.broadcast.start():
+            self.follower.stop()
+            self.broadcast = self.follower = None
+            return False
+        return True
+
+    def _follow_live(self):
+        return bool(self.broadcast and self.follower and self.broadcast.live)
+
+    def _on_live(self, live):
+        # Synapse's callback thread: hand off, never block it on OpenRGB.
+        threading.Thread(target=self._update_follow_locked, daemon=True, name="razer_follow_live").start()
+
+    def _update_follow_locked(self):
+        with self._lock:
+            self._update_follow()
+
+    def _update_follow(self):
+        """Start or stop following to match the current state. Caller holds
+        the lock."""
+        want = self._follow_live() and (not self.enabled or self.paused)
+        if want and not self.following:
+            if getattr(self.openrgb, "client", None) is None:
+                self.openrgb.exclude = is_razer   # Synapse owns the Razer devices
+                try:
+                    if not self.openrgb.start():
+                        return
+                except Exception:
+                    log.exception("OpenRGB backend failed to start for follow mode")
+                    return
+            self.following = True
+            self.openrgb.status = "following Razer"
+            log.info("RGB sync: OpenRGB devices follow your Razer lighting")
+            self.follower.resend()
+        elif not want and self.following and not self._follow_live():
+            # Broadcast stopped: hand the devices back (profile, or dark).
+            self.following = False
+            try:
+                self.openrgb.stop()
+            except Exception:
+                log.exception("OpenRGB backend failed to stop")
+            log.info("RGB sync: Razer broadcast stopped - OpenRGB devices released")
+
+    def _follow_push(self, rgb):
+        with self._lock:
+            if not self.following:
+                return False
+            self.openrgb.push(rgb)
+            return True
+
+    def close(self):
+        """App exit: stop following and release everything."""
+        with self._lock:
+            self.following = False
+        if self.broadcast:
+            self.broadcast.stop()
+        if self.follower:
+            self.follower.stop()
+        self.broadcast = self.follower = None
+        if self.enabled:
+            self.set_enabled(False)
+        else:
+            try:
+                self.openrgb.stop()
+            except Exception:
+                log.exception("OpenRGB backend failed to stop")
+
     def push(self, rgb):
         with self._lock:
             if not self.enabled:
                 return
             self._last_rgb = rgb
             for backend, name in ((self.openrgb, "OpenRGB"), (self.razer, "Razer Chroma")):
+                if backend is self.openrgb and self.following:
+                    continue   # showing Synapse's colors during a fullscreen game
                 try:
                     backend.push(rgb)
                 except Exception:

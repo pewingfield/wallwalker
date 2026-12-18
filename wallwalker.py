@@ -104,6 +104,7 @@ DEFAULTS = {
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
+    "rgb_follow_razer": True,  # not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
     "openrgb_release": "off",  # no such profile: "off" (lights off) or "restore" (OpenRGB's read-back state)
     "openrgb_default_zone_size": 60,  # LEDs given to addressable zones left at 0 (0 = don't touch)
     "razer_release": "delete",  # delete | none_then_delete - see rgb_sync.RazerChromaBackend
@@ -1760,7 +1761,7 @@ class RgbWorker:
         if keep_lights:
             self.rgb.detach()
         else:
-            self.rgb.set_enabled(False)
+            getattr(self.rgb, "close", lambda: self.rgb.set_enabled(False))()
 
 
 # ---------------------------------------------------------------------------
@@ -2865,6 +2866,9 @@ def main():
     configure_rgb(rgb, cfg)
     rgb_worker = RgbWorker(rgb, on_status=lambda st, enabled: UI_ACTIONS.put(("rgb_status", st, enabled)))
     atexit.register(rgb.set_enabled, False)  # last resort; set_enabled is idempotent
+    if cfg.get("rgb_follow_razer", True) and sys.platform == "win32":
+        # Off the UI thread: the Broadcast DLL's Init can take a moment.
+        threading.Thread(target=rgb.enable_follow, daemon=True, name="razer_follow_init").start()
 
     monitors = list_monitors()
     log.info("Monitors: %s", monitors)

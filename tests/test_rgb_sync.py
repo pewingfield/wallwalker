@@ -601,3 +601,103 @@ def test_razer_ignores_a_dead_or_stale_handoff(monkeypatch, tmp_path):
     assert new2.session_uri == "http://localhost:2/new"
     assert not any("localhost:3" in c for c in calls2)
     new.stop(); new2.stop()
+
+
+# --- Follow Razer (Chroma Broadcast) ---------------------------------------
+
+class _FakeBroadcast:
+    def __init__(self, on_color, on_live):
+        self.on_color, self.on_live, self.live = on_color, on_live, False
+
+    def start(self):
+        return True
+
+    def stop(self):
+        self.live = False
+
+    def go_live(self, live=True):
+        self.live = live
+        self.on_live(live)
+
+
+def _follow_sync(monkeypatch):
+    ram = _Device(0, "Corsair Vengeance RGB DDR5", ["Direct", "Rainbow"], active=1)
+    backend = _openrgb_with(monkeypatch, [ram])
+    sync = rgb_sync.RgbSync()
+    sync.openrgb = backend
+    sync.razer = _Backend()
+    monkeypatch.setattr(sync, "_on_live", lambda live: sync._update_follow_locked())
+    assert sync.enable_follow(broadcast_factory=_FakeBroadcast)
+    return sync, ram
+
+
+def _settle(cond):
+    deadline = time.time() + 2
+    while time.time() < deadline and not cond():
+        time.sleep(0.02)
+    return cond()
+
+
+def test_follow_sync_off_keeps_devices_and_shows_razer_color(monkeypatch):
+    sync, ram = _follow_sync(monkeypatch)
+    sync.set_enabled(True)
+    sync.push((10, 20, 30))
+    sync.broadcast.go_live()
+    assert not sync.following            # syncing: card colors win
+    sync.set_enabled(False)
+    assert sync.following and sync.openrgb.client is not None
+    sync.broadcast.on_color((0, 255, 0))
+    assert _settle(lambda: ram.pushed and ram.pushed[-1] == (0, 255, 0))
+    # Sync back on: card colors take over without re-claiming
+    sync.set_enabled(True)
+    assert not sync.following
+    sync.push((1, 2, 3))
+    assert ram.pushed[-1] == (1, 2, 3)
+    sync.close()
+
+
+def test_follow_during_fullscreen_ignores_card_pushes(monkeypatch):
+    sync, ram = _follow_sync(monkeypatch)
+    sync.set_enabled(True)
+    sync.broadcast.go_live()
+    sync.push((10, 20, 30))
+    sync.set_paused(True)
+    assert sync.following
+    sync.broadcast.on_color((255, 0, 0))
+    assert _settle(lambda: ram.pushed[-1] == (255, 0, 0))
+    sync.push((9, 9, 9))                  # a card change mid-game
+    assert ram.pushed[-1] == (255, 0, 0)
+    sync.set_paused(False)
+    assert not sync.following and ram.pushed[-1] == (9, 9, 9)
+    sync.close()
+
+
+def test_follow_starts_when_broadcast_goes_live_with_sync_off(monkeypatch):
+    sync, ram = _follow_sync(monkeypatch)
+    assert sync.openrgb.client is None
+    sync.broadcast.go_live()
+    assert sync.following and sync.openrgb.client is not None
+    sync.broadcast.go_live(False)          # broadcast stops: devices released (dark)
+    assert not sync.following and sync.openrgb.client is None
+    assert ram.pushed[-1] == (0, 0, 0)
+    sync.close()
+
+
+def test_without_broadcast_sync_off_goes_dark(monkeypatch):
+    sync, ram = _follow_sync(monkeypatch)
+    sync.set_enabled(True)
+    sync.push((10, 20, 30))
+    sync.set_enabled(False)              # broadcast never went live
+    assert not sync.following and sync.openrgb.client is None
+    assert ram.pushed[-1] == (0, 0, 0)
+    sync.close()
+
+
+def test_broadcast_color_helpers():
+    import razer_broadcast as rb
+    assert rb.rzcolor_to_rgb(0x00FF8040) == (0x40, 0x80, 0xFF)
+    assert rb.pick_color([0x0000FF00, 0, 0, 0, 0]) == (0, 255, 0)
+    assert rb.pick_color([0, 0x000000FF, 0x00FF0000, 0, 0]) == (127, 0, 127)
+    assert rb.pick_color([0] * 5) == (0, 0, 0)
+    g = rb.GUID.parse("8FB61199-44F5-4C53-A706-747373A21796")
+    assert g.Data1 == 0x8FB61199 and list(g.Data4) == [0xA7, 0x06, 0x74, 0x73, 0x73, 0xA2, 0x17, 0x96]

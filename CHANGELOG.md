@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.15
+
+- **OpenRGB devices follow your Razer lighting when they're not showing cards.** With RGB sync off, or while a fullscreen game has focus, the RAM, motherboard and other OpenRGB devices now show the color Synapse is showing, live: your Synapse effect normally, and a Chroma game's lighting while you play. This uses Razer's Chroma Broadcast (the feed Hue, Nanoleaf and partner RGB software use), which comes with Synapse's Chroma Connect module. If it isn't available they go dark as in 1.0.14. Turn it off with `"rgb_follow_razer": false`.
+
 ## 1.0.14
 
 - **Predictable OpenRGB lighting when sync turns off.** Without an "MTG Wallpapers Off" profile, Wallwalker used to put back whatever OpenRGB read from each device, which often came out as a rainbow cycle or the wrong colors. Now the devices it synced simply go dark (devices left to Synapse are never touched). A profile with that name still takes priority, but it has to be in the OpenRGB that's actually running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles`, separate from the OpenRGB window's. The log lists the profiles it can see. The old behavior is available with `"openrgb_release": "restore"`.

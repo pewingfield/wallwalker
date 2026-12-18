@@ -136,8 +136,10 @@ Each Razer device is driven by exactly one of the two: Synapse when it's
 available, otherwise OpenRGB.
 
 **Your lighting when sync is off.** Turning sync off hands Razer back to
-Synapse. The OpenRGB devices it synced go dark, so there's always a known
-result. To get a look of your own instead, save it as an OpenRGB profile
+Synapse. The OpenRGB devices then follow your Razer lighting (through
+Razer's Chroma Broadcast, part of Synapse's Chroma Connect module), so the
+whole PC matches whatever Synapse or a Chroma game is showing. Without
+Chroma Broadcast they go dark, so there's always a known result. To get a look of your own instead, save it as an OpenRGB profile
 named **`MTG Wallpapers Off`** in the OpenRGB that's running: the app loads
 it every time sync turns off. If you run the OpenRGB 1.1 service, it keeps
 its own profiles in `C:\Program Files\OpenRGB\service_config\profiles`,
@@ -209,6 +211,7 @@ the log says which line and the defaults are used.
 | `razer_via` | `"auto"` | `"synapse"` or `"openrgb"` to force which one drives Razer devices |
 | `razer_release` | `"delete"` | `"none_then_delete"` if Synapse keeps showing the last color after sync turns off |
 | `openrgb_off_profile` | `"MTG Wallpapers Off"` | OpenRGB profile loaded when sync turns off (or a fullscreen game takes over). It must be saved in the OpenRGB that's running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles` |
+| `rgb_follow_razer` | `true` | While not syncing card colors (sync off, or a fullscreen game in focus), OpenRGB devices show the lighting Synapse is showing, via Razer's Chroma Broadcast. Needs Synapse's Chroma Connect module; without it they fall back to `openrgb_off_profile` / `openrgb_release` |
 | `openrgb_release` | `"off"` | With no such profile: `"off"` turns the synced lights off, `"restore"` puts back what OpenRGB read from each device (often not your real effect) |
 | `openrgb_modes` | `{}` | Per-device OpenRGB mode overrides, `{"Device name": "static"}` |
 | `openrgb_default_zone_size` | `60` | LEDs given to addressable zones left at 0 (`0` leaves them alone) |

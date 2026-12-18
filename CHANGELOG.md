@@ -2,10 +2,13 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.14
+
+- **Predictable OpenRGB lighting when sync turns off.** Without an "MTG Wallpapers Off" profile, Wallwalker used to put back whatever OpenRGB read from each device, which often came out as a rainbow cycle or the wrong colors. Now the devices it synced simply go dark (devices left to Synapse are never touched). A profile with that name still takes priority, but it has to be in the OpenRGB that's actually running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles`, separate from the OpenRGB window's. The log lists the profiles it can see. The old behavior is available with `"openrgb_release": "restore"`.
+
 ## 1.0.13
 
 - **Razer lights hold the card color through updates.** A restart used to open a new Synapse session, and Synapse shows its default lighting for a new session until that session's colors take, which could take a few seconds or a minute. The restarted app now takes over the session the old one was using, so nothing changes on your devices. The 20-second session renewal from 1.0.10 is gone, since it opened a new session too.
-- **Predictable OpenRGB lighting when sync turns off.** Without an "MTG Wallpapers Off" profile, Wallwalker used to put back whatever OpenRGB read from each device, which often came out as a rainbow cycle or the wrong colors. Now the devices it synced simply go dark (devices left to Synapse are never touched). A profile with that name still takes priority, but it has to be in the OpenRGB that's actually running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles`, separate from the OpenRGB window's. The log lists the profiles it can see. The old behavior is available with `"openrgb_release": "restore"`.
 
 ## 1.0.12
 

@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.19
+
+- **OpenRGB devices match your Razer color when they're not showing cards.** With RGB sync off, or while a fullscreen game has focus, the RAM, motherboard and other OpenRGB devices now show the color your Razer devices are set to in Synapse (the quick effect of each device's active profile, e.g. Static green), instead of going dark. Wallwalker reads it from Synapse 4's saved settings, read-only, and checks again every 30 seconds so a change in Synapse carries over. If your Razer gear is on a multicolor effect like Spectrum Cycling, or Synapse's settings can't be read, they go dark as before. Turn it off with `"openrgb_match_synapse": false`.
+
 ## 1.0.18
 
 - **Leave a device to Synapse.** New `openrgb_leave` setting: OpenRGB devices whose name contains one of its entries are never touched. Use it for a motherboard Synapse already drives through Chroma Connect (e.g. `["MSI"]` for MSI Mystic Light): it then follows your Razer lighting everywhere, card colors included, since those go through Synapse too.

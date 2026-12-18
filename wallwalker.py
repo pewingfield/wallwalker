@@ -106,6 +106,7 @@ DEFAULTS = {
     "razer_via": "auto",     # auto | synapse | openrgb - see rgb_sync.RgbSync
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
+    "openrgb_match_synapse": True,  # not syncing: OpenRGB devices show the color your Razer gear is set to in Synapse
     "openrgb_leave": [],  # OpenRGB device-name fragments to leave alone, e.g. ["MSI"] when Synapse drives the board
     "rgb_follow_razer": False,  # experimental: not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
     "openrgb_release": "off",  # no such profile: "off" (lights off) or "restore" (OpenRGB's read-back state)
@@ -204,6 +205,11 @@ def configure_rgb(rgb, cfg):
     rgb.razer.release = cfg.get("razer_release", "delete")
     rgb.razer.handoff_path = HERE / "razer_session.json"
     rgb.openrgb_leave = list(cfg.get("openrgb_leave") or [])
+    if cfg.get("openrgb_match_synapse", True) and sys.platform == "win32":
+        import synapse_lighting
+        rgb.synapse_reader = synapse_lighting.synapse_color
+    else:
+        rgb.synapse_reader = None
 
 # Cross-thread requests for the Tkinter thread - see the module docstring.
 UI_ACTIONS = queue.Queue()
@@ -273,7 +279,7 @@ def watch_config(on_change, poll_seconds=5):
 # Files whose change means the running host is out of date (wallwalker
 # imports mtg_wallpapers, which imports rotation_overrides).
 CODE_FILES = ("wallwalker.py", "host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py", "frames.py",
-              "stream.py", "updater.py", "signing.py", "razer_broadcast.py")
+              "stream.py", "updater.py", "signing.py", "razer_broadcast.py", "synapse_lighting.py")
 
 
 class CodeWatcher:
@@ -335,7 +341,7 @@ def validate_code():
     a syntax error or a newly required package that isn't installed yet
     is caught before restarting into it."""
     try:
-        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater, signing, razer_broadcast"], cwd=HERE,
+        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater, signing, razer_broadcast, synapse_lighting"], cwd=HERE,
                              timeout=120)
     except Exception as exc:
         return False, f"couldn't run the check: {exc}"

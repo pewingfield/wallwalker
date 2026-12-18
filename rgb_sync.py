@@ -699,6 +699,13 @@ class RgbSync:
         self.follower = None
         self.following = False
         self.openrgb_leave = []   # device-name fragments OpenRGB must not touch (config openrgb_leave)
+        # Match Synapse: when not syncing and there's no live broadcast, show
+        # the color your Razer devices are set to in Synapse (read from its
+        # saved settings, see synapse_lighting). None disables it.
+        self.synapse_reader = None
+        self.follow_source = None   # "broadcast" or "synapse" while following
+        self._synapse_rgb = None
+        self._synapse_watch = None
 
     def set_enabled(self, enabled):
         enabled = bool(enabled)
@@ -755,9 +762,12 @@ class RgbSync:
                     log.exception("Razer Chroma backend failed to stop")
                 if self._follow_live() and getattr(self.openrgb, "client", None) is not None:
                     self.following = True   # keep the OpenRGB devices, now showing Synapse's colors
+                    self.follow_source = "broadcast"
                     self.openrgb.status = "following Razer"
                     log.info("RGB sync: off - OpenRGB devices now follow your Razer lighting")
                     self.follower.resend()
+                elif self._match_synapse("off"):
+                    pass
                 else:
                     try:
                         self.openrgb.stop()
@@ -809,9 +819,12 @@ class RgbSync:
             try:
                 if paused and self._follow_live() and getattr(self.openrgb, "client", None) is not None:
                     self.following = True
+                    self.follow_source = "broadcast"
                     self.openrgb.status = "following Razer (fullscreen app)"
                     log.info("RGB sync: fullscreen app in focus - OpenRGB devices follow your Razer lighting")
                     self.follower.resend()
+                elif paused and self._match_synapse("fullscreen app in focus"):
+                    pass
                 elif paused:
                     self.openrgb.stop()
                     self.openrgb.status = "handed back (fullscreen app)"
@@ -843,6 +856,57 @@ class RgbSync:
             name = (getattr(device, "name", "") or "").lower()
             return (synapse_owns_razer and is_razer(device)) or any(n in name for n in leave)
         return exclude
+
+    # --- Match Synapse's saved lighting ------------------------------------
+
+    SYNAPSE_RECHECK_SECONDS = 30
+
+    def _match_synapse(self, why):
+        """Keep the OpenRGB devices and show Synapse's color. Caller holds
+        the lock. True if it did."""
+        if not self.synapse_reader or getattr(self.openrgb, "client", None) is None:
+            return False
+        try:
+            rgb = self.synapse_reader()
+        except Exception:
+            log.exception("Reading Synapse's lighting failed")
+            rgb = None
+        if not rgb:
+            log.info("RGB sync: no Synapse color to match (Spectrum Cycling, or settings unreadable)")
+            return False
+        self.following = True
+        self.follow_source = "synapse"
+        self._synapse_rgb = tuple(rgb)
+        self.openrgb.status = "matching Synapse"
+        self.openrgb.push(self._synapse_rgb)
+        log.info("RGB sync: %s - OpenRGB devices match Synapse's #%02x%02x%02x", why, *self._synapse_rgb)
+        self._start_synapse_watch()
+        return True
+
+    def _start_synapse_watch(self):
+        """Pick up color changes made in Synapse while matching."""
+        if self._synapse_watch and self._synapse_watch.is_alive():
+            return
+
+        def loop():
+            while True:
+                time.sleep(self.SYNAPSE_RECHECK_SECONDS)
+                with self._lock:
+                    if not (self.following and self.follow_source == "synapse"):
+                        return
+                try:
+                    rgb = self.synapse_reader()
+                except Exception:
+                    rgb = None
+                with self._lock:
+                    if not (self.following and self.follow_source == "synapse"):
+                        return
+                    if rgb and tuple(rgb) != self._synapse_rgb:
+                        self._synapse_rgb = tuple(rgb)
+                        self.openrgb.push(self._synapse_rgb)
+                        log.info("RGB sync: Synapse color changed - OpenRGB devices now #%02x%02x%02x", *rgb)
+        self._synapse_watch = threading.Thread(target=loop, daemon=True, name="synapse_match")
+        self._synapse_watch.start()
 
     # --- Follow Razer ---------------------------------------------------
 
@@ -886,10 +950,11 @@ class RgbSync:
                     log.exception("OpenRGB backend failed to start for follow mode")
                     return
             self.following = True
+            self.follow_source = "broadcast"
             self.openrgb.status = "following Razer"
             log.info("RGB sync: OpenRGB devices follow your Razer lighting")
             self.follower.resend()
-        elif not want and self.following and not self._follow_live():
+        elif not want and self.following and self.follow_source == "broadcast" and not self._follow_live():
             # Broadcast stopped: hand the devices back (profile, or dark).
             self.following = False
             try:
@@ -909,6 +974,7 @@ class RgbSync:
         """App exit: stop following and release everything."""
         with self._lock:
             self.following = False
+            self.synapse_reader = None   # no re-matching on the way out
         if self.broadcast:
             self.broadcast.stop()
         if self.follower:

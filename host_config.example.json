@@ -17,6 +17,7 @@
   "razer_via": "auto",
   "razer_release": "delete",
   "openrgb_off_profile": "MTG Wallpapers Off",
+  "openrgb_match_synapse": true,
   "openrgb_leave": [],
   "rgb_follow_razer": false,
   "openrgb_release": "off",

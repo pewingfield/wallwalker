@@ -107,6 +107,7 @@ DEFAULTS = {
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
     "openrgb_match_synapse": True,  # not syncing: OpenRGB devices show the color your Razer gear is set to in Synapse
+    "openrgb_fullscreen": "off",  # fullscreen app in focus: "off" (dark) or "match" (Synapse's color)
     "openrgb_leave": [],  # OpenRGB device-name fragments to leave alone, e.g. ["MSI"] when Synapse drives the board
     "rgb_follow_razer": False,  # experimental: not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
     "openrgb_release": "off",  # no such profile: "off" (lights off) or "restore" (OpenRGB's read-back state)
@@ -205,6 +206,7 @@ def configure_rgb(rgb, cfg):
     rgb.razer.release = cfg.get("razer_release", "delete")
     rgb.razer.handoff_path = HERE / "razer_session.json"
     rgb.openrgb_leave = list(cfg.get("openrgb_leave") or [])
+    rgb.fullscreen_match = cfg.get("openrgb_fullscreen", "off") == "match"
     if cfg.get("openrgb_match_synapse", True) and sys.platform == "win32":
         import synapse_lighting
         rgb.synapse_reader = synapse_lighting.synapse_color

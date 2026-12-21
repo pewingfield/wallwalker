@@ -231,7 +231,8 @@ the log says which line and the defaults are used.
 | `razer_via` | `"auto"` | `"synapse"` or `"openrgb"` to force which one drives Razer devices |
 | `razer_release` | `"delete"` | `"none_then_delete"` if Synapse keeps showing the last color after sync turns off |
 | `openrgb_off_profile` | `"MTG Wallpapers Off"` | OpenRGB profile loaded when sync turns off (or a fullscreen game takes over). It must be saved in the OpenRGB that's running: the OpenRGB 1.1 service keeps its own profiles in `C:\Program Files\OpenRGB\service_config\profiles` |
-| `openrgb_match_synapse` | `true` | While not syncing (sync off, or a fullscreen game in focus), OpenRGB devices show the color your Razer devices are set to in Synapse (read from Synapse 4's saved settings). Multicolor effects such as Spectrum Cycling fall back to `openrgb_off_profile` / `openrgb_release` |
+| `openrgb_match_synapse` | `true` | While sync is off, OpenRGB devices show the color your Razer devices are set to in Synapse (read from Synapse 4's saved settings). Multicolor effects such as Spectrum Cycling fall back to `openrgb_off_profile` / `openrgb_release` |
+| `openrgb_fullscreen` | `"off"` | While a fullscreen app has focus: `"off"` hands the OpenRGB devices back (dark, or your off profile), `"match"` shows Synapse's color |
 | `openrgb_leave` | `[]` | OpenRGB devices to never touch, by part of their name. E.g. `["MSI"]` when Synapse drives an MSI board through Chroma Connect (Mystic Light): it then follows Synapse, card colors included |
 | `rgb_follow_razer` | `false` | Experimental: while not syncing, OpenRGB devices show Synapse's lighting via Chroma Broadcast. Current Synapse versions refuse it without a Razer-registered app ID |
 | `openrgb_release` | `"off"` | With no such profile: `"off"` turns the synced lights off, `"restore"` puts back what OpenRGB read from each device (often not your real effect) |

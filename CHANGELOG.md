@@ -2,6 +2,12 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.20
+
+- **Fullscreen games: OpenRGB devices go dark again.** While a game has focus your Razer gear shows the game's effect, which Wallwalker can't see, so matching Synapse's saved color clashed with it. Sync off still matches Synapse. `"openrgb_fullscreen": "match"` brings the 1.0.19 behavior back.
+- **OpenRGB reconnects put the color back.** When the connection to OpenRGB drops and comes back, the devices get the last color again right away instead of sitting on whatever the reconnect left them showing until the next card (or indefinitely while matching Synapse).
+- The log now lists each OpenRGB device's zones and LED counts once per run, to help spot fan or cooler headers OpenRGB has sized at 0 LEDs.
+
 ## 1.0.19
 
 - **OpenRGB devices match your Razer color when they're not showing cards.** With RGB sync off, or while a fullscreen game has focus, the RAM, motherboard and other OpenRGB devices now show the color your Razer devices are set to in Synapse (the quick effect of each device's active profile, e.g. Static green), instead of going dark. Wallwalker reads it from Synapse 4's saved settings, read-only, and checks again every 30 seconds so a change in Synapse carries over. If your Razer gear is on a multicolor effect like Spectrum Cycling, or Synapse's settings can't be read, they go dark as before. Turn it off with `"openrgb_match_synapse": false`.

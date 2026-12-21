@@ -227,6 +227,17 @@ class OpenRGBBackend:
                 log.warning("OpenRGB: could not switch %s to %s mode: %s", device.name, target, exc)
                 continue
             log.info("OpenRGB: %s -> %s mode", device.name, target)
+            if not self._zones_logged.get(device.name):
+                # Once per device and run: which zones/headers it has and how
+                # many LEDs each - a header OpenRGB sizes at 0 LEDs (common
+                # for ARGB fan/cooler headers) never shows a color.
+                self._zones_logged[device.name] = True
+                try:
+                    zones = ", ".join(f"{z.name} ({len(z.leds)} LED{'s' if len(z.leds) != 1 else ''})"
+                                      for z in getattr(device, "zones", []) or [])
+                    log.info("OpenRGB: %s zones: %s", device.name, zones or "none listed")
+                except Exception:
+                    pass
         self._mode_set_at = time.monotonic()
         log.info("OpenRGB: claimed %d of %d device(s)%s", claimed, len(self.client.devices),
                  f"; left to Synapse: {', '.join(skipped)}" if skipped else "")
@@ -286,6 +297,7 @@ class OpenRGBBackend:
         self.retry_in_background()
 
     _last_pushed = None
+    _zones_logged = {}
 
     def push(self, rgb):
         self._last_pushed = tuple(rgb)
@@ -712,6 +724,10 @@ class RgbSync:
         # the color your Razer devices are set to in Synapse (read from its
         # saved settings, see synapse_lighting). None disables it.
         self.synapse_reader = None
+        # During a fullscreen game the Razer gear shows the game's effect,
+        # which Wallwalker can't see: by default the OpenRGB devices go dark
+        # then rather than sit on the Synapse color (openrgb_fullscreen).
+        self.fullscreen_match = False
         self.follow_source = None   # "broadcast" or "synapse" while following
         self._synapse_rgb = None
         self._synapse_watch = None
@@ -832,7 +848,7 @@ class RgbSync:
                     self.openrgb.status = "following Razer (fullscreen app)"
                     log.info("RGB sync: fullscreen app in focus - OpenRGB devices follow your Razer lighting")
                     self.follower.resend()
-                elif paused and self._match_synapse("fullscreen app in focus"):
+                elif paused and self.fullscreen_match and self._match_synapse("fullscreen app in focus"):
                     pass
                 elif paused:
                     self.openrgb.stop()

@@ -122,8 +122,15 @@ def test_sync_off_without_a_color_goes_dark():
     assert not s.following and s.openrgb.stopped == 1
 
 
+def test_fullscreen_goes_dark_by_default():
+    s = _sync(lambda: (0, 255, 0))
+    s.set_paused(True)
+    assert not s.following and s.openrgb.stopped == 1
+
+
 def test_fullscreen_matches_synapse_and_card_returns_after():
     s = _sync(lambda: (0, 255, 0))
+    s.fullscreen_match = True
     s.push((1, 2, 3))
     s.set_paused(True)
     assert s.following and s.openrgb.pushed[-1] == (0, 255, 0)

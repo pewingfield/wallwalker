@@ -257,6 +257,12 @@ class OpenRGBBackend:
                             self.stop()
                         else:
                             log.info("OpenRGB: reconnected")
+                            # Put back what the devices were showing: claiming
+                            # them again resets their mode, and nothing else
+                            # re-sends a color while matching Synapse or
+                            # between cards.
+                            if self._last_pushed is not None:
+                                self.push(self._last_pushed)
                         return
                 except Exception:
                     log.debug("OpenRGB: reconnect attempt failed", exc_info=True)
@@ -279,7 +285,10 @@ class OpenRGBBackend:
         self.status = "reconnecting"
         self.retry_in_background()
 
+    _last_pushed = None
+
     def push(self, rgb):
+        self._last_pushed = tuple(rgb)
         client = self.client
         if not client:
             return

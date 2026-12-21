@@ -452,6 +452,7 @@ def test_openrgb_reconnects_after_it_closes(monkeypatch):
     del devices[0].set_color                      # OpenRGB is back
     backend._retry_thread.join(2)
     assert backend.client is not None and backend.status == "1 device"
+    assert devices[0].pushed[-1] == (1, 2, 3)     # the lost color is put back on reconnect
     backend.push((4, 5, 6))
     assert devices[0].pushed[-1] == (4, 5, 6)
     backend.stop()

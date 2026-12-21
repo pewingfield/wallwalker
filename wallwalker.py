@@ -39,6 +39,7 @@ import threading
 import time
 from pathlib import Path
 
+import lighting_conflicts
 import rgb_sync
 
 try:
@@ -107,6 +108,7 @@ DEFAULTS = {
     "openrgb_modes": {},     # {"OpenRGB device name": "static" or "direct"} - see rgb_sync.choose_mode
     "openrgb_off_profile": "MTG Wallpapers Off",  # OpenRGB profile loaded when sync turns off
     "openrgb_match_synapse": True,  # not syncing: OpenRGB devices show the color your Razer gear is set to in Synapse
+    "rgb_conflict_check": True,  # warn when MSI Center, iCUE, Armoury Crate etc. are running and can override OpenRGB
     "openrgb_fullscreen": "off",  # fullscreen app in focus: "off" (dark) or "match" (Synapse's color)
     "openrgb_leave": [],  # OpenRGB device-name fragments to leave alone, e.g. ["MSI"] when Synapse drives the board
     "rgb_follow_razer": False,  # experimental: not syncing: OpenRGB devices show Synapse's lighting (Chroma Broadcast)
@@ -281,7 +283,7 @@ def watch_config(on_change, poll_seconds=5):
 # Files whose change means the running host is out of date (wallwalker
 # imports mtg_wallpapers, which imports rotation_overrides).
 CODE_FILES = ("wallwalker.py", "host_app.py", "rgb_sync.py", "mtg_wallpapers.py", "rotation_overrides.py", "frames.py",
-              "stream.py", "updater.py", "signing.py", "razer_broadcast.py", "synapse_lighting.py")
+              "stream.py", "updater.py", "signing.py", "razer_broadcast.py", "synapse_lighting.py", "lighting_conflicts.py")
 
 
 class CodeWatcher:
@@ -343,7 +345,7 @@ def validate_code():
     a syntax error or a newly required package that isn't installed yet
     is caught before restarting into it."""
     try:
-        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater, signing, razer_broadcast, synapse_lighting"], cwd=HERE,
+        result = _run_hidden([sys.executable, "-c", "import wallwalker, rgb_sync, mtg_wallpapers, frames, stream, updater, signing, razer_broadcast, synapse_lighting, lighting_conflicts"], cwd=HERE,
                              timeout=120)
     except Exception as exc:
         return False, f"couldn't run the check: {exc}"
@@ -1664,6 +1666,7 @@ def build_tray_icon(state):
             pystray.MenuItem(lambda item: f"Filter cards ({state['cfg'].get('card_filter')})..."
                              if state["cfg"].get("card_filter") else "Filter cards...",
                              lambda icon, item: UI_ACTIONS.put(("card_filter",))),
+            pystray.MenuItem("Fix lighting conflicts...", lambda icon, item: UI_ACTIONS.put(("fix_conflicts",))),
             pystray.MenuItem("Open wallpaper folder", lambda icon, item: UI_ACTIONS.put(("open_wallpapers",))),
             pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
             pystray.MenuItem("Open log file", lambda icon, item: UI_ACTIONS.put(("open_log",))),
@@ -3022,6 +3025,47 @@ def main():
                 save_config_value("rgb_override_enabled", enabled, state["cfg"])
             except OSError:
                 log.exception("Could not save the RGB toggle to %s", CONFIG_PATH.name)
+        elif name == "fix_conflicts":
+            if state.get("fixing_conflicts"):
+                notify("Already fixing lighting conflicts...")
+            else:
+                state["fixing_conflicts"] = True
+                notify("Fixing lighting conflicts - approve the administrator prompt.")
+
+                def run_fix():
+                    try:
+                        report = lighting_conflicts.fix()
+                    except Exception as exc:
+                        UI_ACTIONS.put(("conflicts_fixed", None, str(exc)))
+                    else:
+                        UI_ACTIONS.put(("conflicts_fixed", report, None))
+                threading.Thread(target=run_fix, daemon=True, name="fix_conflicts").start()
+        elif name == "conflicts_fixed":
+            state["fixing_conflicts"] = False
+            report, error = action[1], action[2]
+            if error:
+                log.warning("Fix lighting conflicts: %s", error)
+                notify(f"Couldn't fix lighting conflicts: {error}")
+            else:
+                for line in report.splitlines():
+                    if line.strip():
+                        log.info("Fix lighting conflicts: %s", line.strip())
+                state["conflicts_notified"] = set()
+                lines = [l for l in report.splitlines() if l.strip()]
+                notify("Lighting conflicts: " + "; ".join(lines)[:220])
+                if state["cfg"].get("rgb_override_enabled", False):
+                    # Reconnect so the restarted OpenRGB gets the current color.
+                    rgb_worker.set_enabled(False)
+                    rgb_worker.set_enabled(True)
+        elif name == "conflicts_found":
+            found = action[1]
+            new = [label for label in found if label not in state.setdefault("conflicts_notified", set())]
+            if new:
+                state["conflicts_notified"].update(new)
+                names = "; ".join(f"{label} ({', '.join(found[label])})" for label in new)
+                log.warning("Lighting conflict: %s running - it can override what OpenRGB shows", names)
+                notify(f"{', '.join(new)} is running and can override your lighting. "
+                       "Tray > Tools > Fix lighting conflicts stops it.")
         elif name == "toggle_pause":
             if state["paused"] or rotator.held:
                 state["paused"] = False
@@ -3622,6 +3666,23 @@ def main():
                 rgb_worker.set_paused(flipped)
 
     threading.Thread(target=watch_fullscreen, daemon=True, name="watch_fullscreen").start()
+
+    def watch_conflicts():
+        # Other vendors' lighting software overwrites what OpenRGB shows (or
+        # leaves OpenRGB writing to a dead device handle): say so once per
+        # program per run. Only while RGB sync is on.
+        time.sleep(20)
+        while not stopping["done"]:
+            if state["cfg"].get("rgb_override_enabled", False) and state["cfg"].get("rgb_conflict_check", True):
+                found = lighting_conflicts.detect()
+                if found:
+                    UI_ACTIONS.put(("conflicts_found", found))
+            for _ in range(300):
+                if stopping["done"]:
+                    return
+                time.sleep(1)
+
+    threading.Thread(target=watch_conflicts, daemon=True, name="watch_conflicts").start()
 
     def watch_scryfall():
         # Reads only the foreground window's title, once a second, and only

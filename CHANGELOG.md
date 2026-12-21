@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.21
+
+- **Lighting conflict warnings.** Other vendors' lighting software (MSI Center / Mystic Light, Corsair iCUE, ASUS Armoury Crate, Gigabyte RGB Fusion, ASRock Polychrome, NZXT CAM, Lian Li L-Connect, SignalRGB) keeps writing to the same motherboard, RAM and fan controllers as OpenRGB, so colors "send" fine and nothing changes. While RGB sync is on, Wallwalker checks every 5 minutes and tells you once which one is running. Turn the check off with `"rgb_conflict_check": false`.
+- **Tray > Tools > Fix lighting conflicts.** One administrator prompt, then it stops and disables those programs' services, ends their processes, and restarts the OpenRGB service so it reopens its devices (what un-stuck MSI red fans), then re-sends the current color. Razer, OpenRGB and Wallwalker are never touched. What it did goes to the log and lighting_conflicts.log.
+
 ## 1.0.20
 
 - **Fullscreen games: OpenRGB devices go dark again.** While a game has focus your Razer gear shows the game's effect, which Wallwalker can't see, so matching Synapse's saved color clashed with it. Sync off still matches Synapse. `"openrgb_fullscreen": "match"` brings the 1.0.19 behavior back.

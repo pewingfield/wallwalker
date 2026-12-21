@@ -239,7 +239,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
                                         *["Open on Scryfall", "Never show this card"] * 4,
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "", "Refresh card library", "Stop library refresh",
-                                        "Unblock all cards (0)", "Filter cards...", "Open wallpaper folder",
+                                        "Unblock all cards (0)", "Filter cards...", "Fix lighting conflicts...", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -275,7 +275,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
                         *[a for i in range(4) for a in (("card_open", i), ("card_block", i))],
                         ("setup_openrgb",),
-                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",),
+                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",), ("fix_conflicts",),
                         ("open_wallpapers",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]

@@ -36,3 +36,4 @@ venv/
 # "Show this card" request files (transient)
 requests/
 razer_session.json
+lighting_conflicts.log

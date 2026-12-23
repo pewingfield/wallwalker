@@ -120,6 +120,8 @@ DEFAULTS = {
     "overlay_artist": True,
     "overlay_set_symbol": True,
     "overlay_mana_cost": True,
+    "overlay_type_line": True,   # type line under the name
+    "overlay_stats": "auto",     # power/toughness: auto (by frame era) | box | icons (sword/shield) | plain | off
     "overlay_caption_corner": "bottom-right",  # bottom-right | bottom-left | top-right | top-left
     "overlay_mana_corner": "top-right",
     "overlay_scale": 1.0,        # size of text and symbols
@@ -2694,6 +2696,8 @@ BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Bl
 FRAME_LAYOUT_LABELS = {"sides": "Borders beside the art", "card": "Card layout"}
 FRAME_LABELS = {"none": "None", "card": "Card's own era", "modern": "Modern (2015)",
                 "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)", "future": "Future Sight"}
+STATS_LABELS = {"auto": "By card era", "box": "Box", "icons": "Sword and shield",
+                "plain": "Plain text", "off": "Hidden"}
 CARDS_LABELS = {"auto": "Auto (more on ultrawides)", "1": "1", "2": "2", "3": "3"}
 
 
@@ -2725,6 +2729,7 @@ class AppearanceWindow:
         row = 0
         ttk.Label(controls, text="Show").grid(row=row, column=0, sticky="w")
         for key, label in (("overlay_name", "Card name"), ("overlay_artist", "Artist"),
+                           ("overlay_type_line", "Type line"),
                            ("overlay_set_symbol", "Set symbol"), ("overlay_mana_cost", "Mana cost")):
             self.vars[key] = tk.BooleanVar()
             ttk.Checkbutton(controls, text=label, variable=self.vars[key],
@@ -2742,6 +2747,7 @@ class AppearanceWindow:
 
         combo("overlay_caption_corner", "Name and artist", CORNER_LABELS)
         combo("overlay_mana_corner", "Mana cost", CORNER_LABELS)
+        combo("overlay_stats", "Power/toughness", STATS_LABELS)
         combo("overlay_frame", "Card frame", FRAME_LABELS)
         combo("overlay_frame_layout", "Frame layout", FRAME_LAYOUT_LABELS)
         combo("overlay_background", "Background", BACKGROUND_LABELS)

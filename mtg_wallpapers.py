@@ -109,7 +109,7 @@ RENDER_SCHEMA = "7.0"
 # version: adding a field patches existing files' JPEG comment in place
 # (patch_card_info) - lossless, no re-download. Keep its major equal to
 # RENDER_SCHEMA's.
-INFO_SCHEMA = "7.2"
+INFO_SCHEMA = "7.3"
 
 # Vertical gap, in px, between the name line's ink-bottom and the artist
 # row's ink-top. Measured ink-to-ink (see draw_overlay), not box-to-box, so
@@ -347,13 +347,24 @@ def _frame_info(card, face=None):
         "full_art": bool(card.get("full_art")),
         "layout": card.get("layout") or "",
         "produced_mana": [c for c in (card.get("produced_mana") or []) if c in "WUBRGC"],
+        # Printed stats: creatures' power/toughness, planeswalkers' loyalty,
+        # battles' defense (strings: "*", "1+*" and "X" exist).
+        "power": _stat(face, card, "power"),
+        "toughness": _stat(face, card, "toughness"),
+        "loyalty": _stat(face, card, "loyalty"),
+        "defense": _stat(face, card, "defense"),
     }
+
+
+def _stat(face, card, key):
+    value = face[key] if face and key in face else card.get(key)
+    return "" if value is None else str(value)
 
 
 # Fields from an image target that are stored inside the wallpaper file.
 CARD_INFO_KEYS = ("name", "artist", "set", "rarity", "mana_cost",
                   "colors", "type_line", "frame", "frame_effects", "border_color",
-                  "full_art", "layout", "produced_mana")
+                  "full_art", "layout", "produced_mana", "power", "toughness", "loyalty", "defense")
 _INFO_EMPTY = {"colors": [], "frame_effects": [], "full_art": False, "produced_mana": []}
 
 
@@ -1421,7 +1432,14 @@ OVERLAY_DEFAULTS = {
     "frame": "none",                 # card-style frame: see frames.FRAME_STYLES
     "frame_layout": "sides",         # "sides": frame fills the bars beside the art; "card": a card's top half
     "split_colors": False,           # sides layout: two-color cards get one color per bar instead of gold
+    "type_line": True,               # "Legendary Creature — Elf Druid" under the name
+    "stats": "auto",                 # power/toughness (loyalty, defense): see STATS_STYLES
 }
+# How power/toughness is drawn. "auto" goes by the card's frame era: the
+# 1993/1997 frames printed it as plain text in the corner, 2003 and later
+# frames in a box. "icons" is the sword/shield look from Magic: The
+# Gathering Arena.
+STATS_STYLES = ("auto", "box", "icons", "plain", "off")
 OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
 
 
@@ -1490,6 +1508,9 @@ def overlay_style(style):
     if s["frame_layout"] not in ("sides", "card"):
         s["frame_layout"] = "sides"
     s["split_colors"] = bool(s["split_colors"])
+    s["type_line"] = bool(s["type_line"])
+    if s["stats"] not in STATS_STYLES:
+        s["stats"] = OVERLAY_DEFAULTS["stats"]
     for corner in ("caption_corner", "mana_corner"):
         if s[corner] not in OVERLAY_CORNERS:
             s[corner] = OVERLAY_DEFAULTS[corner]
@@ -1524,6 +1545,15 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
     name = info.get("name") or ""
     if s["name"] and name:
         rows.append(_text_tile(name, _get_font(name_size, name)))
+    type_parts = []
+    type_line = info.get("type_line") or ""
+    if s["type_line"] and type_line:
+        type_parts.append(_text_tile(type_line, _get_font(artist_size, type_line), fill=(225, 225, 225, 225)))
+    stats = stats_tile(info, s["stats"], artist_size)
+    if stats:
+        type_parts.append(stats)
+    if type_parts:
+        rows.append(_row(type_parts, max(6, artist_size // 2)))
     parts, nudges = [], {}
     artist = info.get("artist") or ""
     if s["artist"] and artist:
@@ -1566,6 +1596,105 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
             img.paste((0, 0, 0), (ox - pad, oy - pad), halo)
             img.paste(tile, (ox, oy), tile)
     return img
+
+
+def _stats_text(info):
+    """("pt", "2/3"), ("loyalty", "4"), ("defense", "5") or None."""
+    p, t = info.get("power") or "", info.get("toughness") or ""
+    if p != "" and t != "":
+        return "pt", f"{p}/{t}"
+    if info.get("loyalty"):
+        return "loyalty", str(info["loyalty"])
+    if info.get("defense"):
+        return "defense", str(info["defense"])
+    return None
+
+
+def _bold_font(size):
+    for path in (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+    return _get_font(size)
+
+
+def _sword_icon(size, fill=(235, 235, 235, 255)):
+    """A small upright sword, drawn 4x and scaled down for smooth edges."""
+    k = 4
+    w = h = size * k
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = w / 2
+    blade_w = w * 0.20
+    d.polygon([(cx, h * 0.02), (cx + blade_w / 2, h * 0.14), (cx + blade_w / 2, h * 0.66),
+               (cx - blade_w / 2, h * 0.66), (cx - blade_w / 2, h * 0.14)], fill=fill)
+    d.rounded_rectangle([cx - w * 0.30, h * 0.66, cx + w * 0.30, h * 0.74], radius=w * 0.03, fill=fill)
+    d.rectangle([cx - w * 0.05, h * 0.74, cx + w * 0.05, h * 0.92], fill=fill)
+    d.ellipse([cx - w * 0.09, h * 0.88, cx + w * 0.09, h * 1.0 - 1], fill=fill)
+    im = im.rotate(-35, resample=Image.BICUBIC, center=(w / 2, h / 2))
+    return im.resize((size, size), Image.LANCZOS)
+
+
+def _shield_icon(size, fill=(235, 235, 235, 255)):
+    k = 4
+    w = h = size * k
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    pts = [(w * 0.12, h * 0.10), (w * 0.50, h * 0.02), (w * 0.88, h * 0.10), (w * 0.86, h * 0.50)]
+    # Curved lower half: sample a quadratic toward the point at the bottom.
+    for i in range(1, 9):
+        u = i / 8
+        pts.append((w * (0.86 - 0.36 * u), h * (0.50 + 0.46 * u - 0.10 * u * (1 - u))))
+    for i in range(1, 8):
+        u = i / 8
+        pts.append((w * (0.50 - 0.36 * u), h * (0.96 - 0.46 * u - 0.10 * u * (1 - u))))
+    pts.append((w * 0.14, h * 0.50))
+    d.polygon(pts, fill=fill)
+    return im.resize((size, size), Image.LANCZOS)
+
+
+def stats_tile(info, mode, size):
+    """Power/toughness (or loyalty/defense) as an overlay tile, or None.
+    mode: one of STATS_STYLES; "auto" picks plain text for the 1993/1997
+    frames and a box for 2003 and later."""
+    if mode == "off" or not info:
+        return None
+    found = _stats_text(info)
+    if not found:
+        return None
+    kind, text = found
+    if mode == "auto":
+        mode = "plain" if str(info.get("frame") or "") in ("1993", "1997") and kind == "pt" else "box"
+    if mode == "icons" and kind != "pt":
+        mode = "box"
+    font = _bold_font(max(8, round(size * 1.05)))
+    if mode == "plain":
+        return _text_tile(text, font)
+    if mode == "icons":
+        p, t = text.split("/", 1)
+        icon = max(8, round(size * 1.15))
+        tight = max(2, size // 6)
+        sword = _row([_image_tile(_sword_icon(icon), shadow_alpha=160, offsets=((1, 1), (2, 2))),
+                      _text_tile(p, font)], tight)
+        shield = _row([_image_tile(_shield_icon(icon), shadow_alpha=160, offsets=((1, 1), (2, 2))),
+                       _text_tile(t, font)], tight)
+        return _row([sword, shield], max(5, size // 2))
+    # box: the number in a framed plate, like the modern P/T box (loyalty
+    # and defense get the same plate).
+    l, t_, r, b = font.getbbox(text)
+    tw, th = r - l, b - t_
+    padx, pady = max(4, size // 2), max(3, size // 4)
+    bw, bh = tw + 2 * padx, th + 2 * pady
+    border = max(1, size // 10)
+    tile = Image.new("RGBA", (bw + 6, bh + 6), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([3, 3, 3 + bw, 3 + bh], radius=max(2, bh // 4), fill=(20, 20, 20, 200),
+                        outline=(225, 225, 225, 220), width=border)
+    d.text((3 + padx - l, 3 + pady - t_), text, font=font, fill=(255, 255, 255, 240))
+    return tile, (3, 3, 3 + bw, 3 + bh)
 
 
 def _halo(tile, radius, strength=0.85):

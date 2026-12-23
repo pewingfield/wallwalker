@@ -35,3 +35,5 @@ def test_stats_tile_modes():
     assert plain and box and icons
     assert icons[0].width > plain[0].width            # icons add width
     assert stats_tile({"loyalty": "4"}, "icons", 20)  # loyalty falls back to the box
+    portal = stats_tile({**creature, "set": "POR"}, "auto", 20)   # Portal printed sword and shield
+    assert portal[0].width == icons[0].width

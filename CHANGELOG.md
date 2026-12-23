@@ -4,7 +4,7 @@ Each release's notes on GitHub come from its section here.
 
 ## 1.0.22
 
-- **Type line and power/toughness in the caption.** Under the card name: its type line ("Legendary Creature — Elf Druid") and its stats: power/toughness, a planeswalker's loyalty, or a battle's defense. Power/toughness follows the card's era by default, as plain text for the 1993 and 1997 frames and in a box for 2003 and later; it can also always be a box, plain text, or a sword and shield (as in MTG Arena), or be hidden. Both are in *Appearance...* ("Type line", "Power/toughness").
+- **Type line and power/toughness in the caption.** Under the card name: its type line ("Legendary Creature — Elf Druid") and its stats: power/toughness, a planeswalker's loyalty, or a battle's defense. Power/toughness follows how the card was printed by default: a sword and shield for the Portal sets (Portal, Portal Second Age, Portal Three Kingdoms), plain text for other 1993 and 1997 frames, a box for 2003 and later. It can also always be a box, plain text, or a sword and shield, or be hidden. Both are in *Appearance...* ("Type line", "Power/toughness").
 - Power, toughness, loyalty and defense are now stored with each wallpaper. Existing files get them on the next library refresh, without re-downloading; until then their stats don't show.
 
 ## 1.0.21

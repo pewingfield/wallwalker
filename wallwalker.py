@@ -2696,7 +2696,7 @@ BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Bl
 FRAME_LAYOUT_LABELS = {"sides": "Borders beside the art", "card": "Card layout"}
 FRAME_LABELS = {"none": "None", "card": "Card's own era", "modern": "Modern (2015)",
                 "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)", "future": "Future Sight"}
-STATS_LABELS = {"auto": "By card era", "box": "Box", "icons": "Sword and shield",
+STATS_LABELS = {"auto": "As printed", "box": "Box", "icons": "Sword and shield",
                 "plain": "Plain text", "off": "Hidden"}
 CARDS_LABELS = {"auto": "Auto (more on ultrawides)", "1": "1", "2": "2", "3": "3"}
 

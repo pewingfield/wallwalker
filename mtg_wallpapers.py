@@ -1435,10 +1435,11 @@ OVERLAY_DEFAULTS = {
     "type_line": True,               # "Legendary Creature — Elf Druid" under the name
     "stats": "auto",                 # power/toughness (loyalty, defense): see STATS_STYLES
 }
-# How power/toughness is drawn. "auto" goes by the card's frame era: the
-# 1993/1997 frames printed it as plain text in the corner, 2003 and later
-# frames in a box. "icons" is the sword/shield look from Magic: The
-# Gathering Arena.
+# How power/toughness is drawn. "auto" goes by how the card was printed:
+# the Portal starter sets (Portal, Portal Second Age, Portal Three
+# Kingdoms) put a sword and shield beside the numbers, other 1993/1997
+# frames printed plain text in the corner, 2003 and later frames a box.
+PORTAL_SETS = ("por", "p02", "ptk")
 STATS_STYLES = ("auto", "box", "icons", "plain", "off")
 OVERLAY_CORNERS = ("bottom-right", "bottom-left", "top-right", "top-left")
 
@@ -1667,7 +1668,12 @@ def stats_tile(info, mode, size):
         return None
     kind, text = found
     if mode == "auto":
-        mode = "plain" if str(info.get("frame") or "") in ("1993", "1997") and kind == "pt" else "box"
+        if kind == "pt" and str(info.get("set") or "").lower() in PORTAL_SETS:
+            mode = "icons"
+        elif kind == "pt" and str(info.get("frame") or "") in ("1993", "1997"):
+            mode = "plain"
+        else:
+            mode = "box"
     if mode == "icons" and kind != "pt":
         mode = "box"
     font = _bold_font(max(8, round(size * 1.05)))

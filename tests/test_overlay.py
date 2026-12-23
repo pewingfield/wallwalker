@@ -60,3 +60,19 @@ def test_rarity_letter():
     assert rarity_letter({"rarity": "mythic", "type_line": "Creature"}) == "M"
     assert rarity_letter({"rarity": "common", "type_line": "Basic Land — Plains"}) == "L"
     assert rarity_letter({"rarity": "uncommon"}) == "U"
+
+
+def test_printed_era_rules():
+    import mtg_wallpapers as m
+    alpha = {"set": "lea", "rarity": "rare", "frame": "1993", "released": "1993-08-05"}
+    tempest = {"set": "tmp", "rarity": "rare", "frame": "1997", "released": "1997-10-14"}
+    exodus = {"set": "exo", "rarity": "rare", "frame": "1997", "released": "1998-06-15"}
+    m15 = {"set": "m15", "rarity": "mythic", "frame": "2015", "released": "2014-07-18", "type_line": "Creature"}
+    assert not m.printed_symbol(alpha) and m.printed_symbol(tempest)
+    assert m.symbol_rarity(tempest) == "common" and m.symbol_rarity(exodus) == "rare"   # black until Exodus
+    assert m.collector_text(exodus, "auto") == "" and m.collector_text(m15, "auto") == "M \u2022 M15"
+    assert m.collector_text(exodus, "always") == "R \u2022 EXO" and m.collector_text(m15, "off") == ""
+    assert m.print_year(alpha) == "1993" and m.print_year({}) == ""
+    # Files from before the date was stored fall back to the frame.
+    assert m.symbol_rarity({"set": "mir", "rarity": "rare", "frame": "1997"}) == "common"
+    assert m.printed_collector({"frame": "2015"}) and not m.printed_collector({"frame": "2003"})

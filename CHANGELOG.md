@@ -2,6 +2,12 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.26
+
+- **Set details as the card was printed.** By default the set symbol, its colors and the collector line follow the printing's era: no expansion symbol on Alpha through Fifth Edition (and Chronicles, which reused other sets' symbols); plain black symbols until Exodus (1998) colored them by rarity; the "R • M19" rarity-and-set-code line only on cards from Magic 2015 (2014) on. Appearance > "Rarity and set code" can also show it always or never (it replaces 1.0.23's "Rarity letter").
+- **Card layout bottom line, like the real card.** The collector line sits above the artist on the left, the printing's year (e.g. 1993) is on the right, with power/toughness or the loyalty/defense badge at the far right. The year can be turned off in Appearance.
+- Each wallpaper now also stores its printing's release date (added to existing files on the next library refresh, no re-download). Until then, older files go by their frame.
+
 ## 1.0.25
 
 - **Card layout follows the new caption options.** With *Frame layout: Card layout*, the type line can be hidden, the set shows as its symbol, code or both, and the bottom line on the border carries the collector info like a real card (rarity letter and set code, e.g. "R • M19") plus the power/toughness (or loyalty/defense badge) at the right. Plain and sword-and-shield stats use dark ink on white-bordered cards.

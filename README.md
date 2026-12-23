@@ -254,8 +254,9 @@ the log says which line and the defaults are used.
 | `auto_update` | `true` | Install releases signed with a trusted key (see [Updates](#updates)) on their own |
 | `auto_update_delay_minutes` | `5` | Warning before a signed update installs |
 | `overlay_name` / `overlay_artist` / `overlay_type_line` / `overlay_set_symbol` / `overlay_mana_cost` | `true` | What's drawn over each card (tray -> *Appearance...* sets all the `overlay_` settings) |
-| `overlay_set_style` | `"symbol"` | How the set is shown: `symbol`, `code` ("FRA") or `both` |
-| `overlay_rarity_text` | `false` | Rarity letter after the set: C, U, R, M (L for basic lands), in the rarity's color |
+| `overlay_set_style` | `"symbol"` | How the set is shown: `symbol`, `code` ("FRA") or `both`. The symbol follows the printing: none on Alpha through Fifth Edition, plain black until Exodus |
+| `overlay_collector` | `"auto"` | The "R • M19" line (rarity letter and set code): `auto` only on cards printed with one (Magic 2015 on), `always`, or `off` |
+| `overlay_year` | `true` | Card layout: the printing's year (e.g. 1993) on the bottom line |
 | `overlay_stats` | `"auto"` | Power/toughness (and loyalty, defense): `auto` follows how the card was printed (sword and shield on the Portal sets, plain text on other 1993/1997 frames, a box on 2003 and later), or always `box`, `icons` (sword and shield), `plain`, `off` |
 | `overlay_caption_corner` | `"bottom-right"` | Where the name and artist go: `"bottom-right"`, `"bottom-left"`, `"top-right"`, `"top-left"` |
 | `overlay_mana_corner` | `"top-right"` | Where the mana cost goes (same choices; in the same corner it sits next to the name) |

@@ -109,7 +109,7 @@ RENDER_SCHEMA = "7.0"
 # version: adding a field patches existing files' JPEG comment in place
 # (patch_card_info) - lossless, no re-download. Keep its major equal to
 # RENDER_SCHEMA's.
-INFO_SCHEMA = "7.3"
+INFO_SCHEMA = "7.4"
 
 # Vertical gap, in px, between the name line's ink-bottom and the artist
 # row's ink-top. Measured ink-to-ink (see draw_overlay), not box-to-box, so
@@ -353,6 +353,7 @@ def _frame_info(card, face=None):
         "toughness": _stat(face, card, "toughness"),
         "loyalty": _stat(face, card, "loyalty"),
         "defense": _stat(face, card, "defense"),
+        "released": card.get("released_at") or "",   # the printing's date: what era details it had
     }
 
 
@@ -364,7 +365,8 @@ def _stat(face, card, key):
 # Fields from an image target that are stored inside the wallpaper file.
 CARD_INFO_KEYS = ("name", "artist", "set", "rarity", "mana_cost",
                   "colors", "type_line", "frame", "frame_effects", "border_color",
-                  "full_art", "layout", "produced_mana", "power", "toughness", "loyalty", "defense")
+                  "full_art", "layout", "produced_mana", "power", "toughness", "loyalty", "defense",
+                  "released")
 _INFO_EMPTY = {"colors": [], "frame_effects": [], "full_art": False, "produced_mana": []}
 
 
@@ -1527,7 +1529,8 @@ OVERLAY_DEFAULTS = {
     "frame_layout": "sides",         # "sides": frame fills the bars beside the art; "card": a card's top half
     "split_colors": False,           # sides layout: two-color cards get one color per bar instead of gold
     "set_style": "symbol",           # set: "symbol" (Keyrune glyph), "code" ("FRA") or "both"
-    "rarity_text": False,            # rarity letter after the set: C, U, R, M (L for basic lands)
+    "collector": "auto",             # "R • M19" line: "auto" (cards printed with it, 2014 on), "always", "off"
+    "year": True,                    # card layout: the printing's year ("1993") on the bottom line
     "type_line": True,               # "Legendary Creature — Elf Druid" under the name
     "stats": "auto",                 # power/toughness (loyalty, defense): see STATS_STYLES
 }
@@ -1606,7 +1609,11 @@ def overlay_style(style):
         s["frame_layout"] = "sides"
     s["split_colors"] = bool(s["split_colors"])
     s["type_line"] = bool(s["type_line"])
-    s["rarity_text"] = bool(s["rarity_text"])
+    if "rarity_text" in (style or {}) and "collector" not in (style or {}):
+        s["collector"] = "always" if style["rarity_text"] else "off"   # 1.0.23-1.0.25 setting
+    if s["collector"] not in ("auto", "always", "off"):
+        s["collector"] = OVERLAY_DEFAULTS["collector"]
+    s["year"] = bool(s["year"])
     if s["set_style"] not in ("symbol", "code", "both"):
         s["set_style"] = OVERLAY_DEFAULTS["set_style"]
     if s["stats"] not in STATS_STYLES:
@@ -1654,13 +1661,16 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
         type_parts.append(stats)
     if type_parts:
         rows.append(_row(type_parts, max(6, artist_size // 2)))
+    collector = collector_text(info, s["collector"])
+    if collector:
+        rows.append(_text_tile(collector, _get_font(max(7, round(artist_size * 0.85))), fill=(225, 225, 225, 225)))
     parts, nudges = [], {}
     artist = info.get("artist") or ""
     if s["artist"] and artist:
         parts.append(_text_tile(f"- {artist}", _get_font(artist_size, artist)))
     set_code = (info.get("set") or "").upper()
-    if s["set_symbol"] and set_code and s["set_style"] in ("symbol", "both"):
-        symbol = set_symbol_image(info["set"], info.get("rarity") or "common", int(artist_size * SET_ICON_SCALE))
+    if s["set_symbol"] and set_code and s["set_style"] in ("symbol", "both") and printed_symbol(info):
+        symbol = set_symbol_image(info["set"], symbol_rarity(info), int(artist_size * SET_ICON_SCALE))
         if symbol:
             parts.append(_image_tile(symbol, shadow_alpha=120, offsets=((1, 1), (2, 2))))
             nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
@@ -1668,11 +1678,6 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
             parts.append(_text_tile(set_code, _get_font(artist_size)))   # no glyph for this set: its code
     if s["set_symbol"] and set_code and s["set_style"] in ("code", "both"):
         parts.append(_text_tile(set_code, _get_font(artist_size)))
-    if s["rarity_text"]:
-        letter = rarity_letter(info)
-        if letter:
-            parts.append(_text_tile(letter, _bold_font(artist_size),
-                                    fill=RARITY_COLORS.get(info.get("rarity") or "", DEFAULT_RARITY_COLOR)))
     if parts:
         rows.append(_row(parts, max(SET_ICON_GAP_MIN_PX, artist_size // 3), nudges))
     if rows:
@@ -1725,6 +1730,60 @@ def _plain_tile(text, font, fill, pad=2):
     tile = Image.new("RGBA", (r - l + 2 * pad, b - t + 2 * pad), (0, 0, 0, 0))
     ImageDraw.Draw(tile).text((pad - l, pad - t), text, font=font, fill=fill)
     return tile, (pad, pad, pad + r - l, pad + b - t)
+
+
+# What a printing actually showed, by era (released date, falling back to
+# the frame when a file predates storing the date):
+# - Alpha through Fifth Edition (and the other early core printings) had no
+#   expansion symbol; Chronicles reused its cards' original sets' symbols.
+# - Symbols were plain black until Exodus (June 1998) colored them by rarity.
+# - The collector line with rarity letter and set code ("R • M15 • EN")
+#   started with Magic 2015 (July 2014).
+NO_SYMBOL_SETS = {"lea", "leb", "2ed", "3ed", "4ed", "5ed", "sum", "ced", "cei", "fbb", "4bb", "chr"}
+PRE_EXODUS_1997_SETS = {"mir", "vis", "wth", "tmp", "sth", "por", "5ed"}
+EXODUS = "1998-06-15"
+MAGIC_2015 = "2014-07-18"
+
+
+def _released(info):
+    return str(info.get("released") or "")
+
+
+def printed_symbol(info):
+    """False for printings that had no expansion symbol."""
+    return (info.get("set") or "").lower() not in NO_SYMBOL_SETS
+
+
+def symbol_rarity(info):
+    """The rarity whose colors the printed symbol had: the card's, or
+    "common" (plain black) before Exodus."""
+    released = _released(info)
+    if released:
+        colored = released >= EXODUS
+    else:
+        colored = str(info.get("frame") or "") != "1993" and (info.get("set") or "").lower() not in PRE_EXODUS_1997_SETS
+    return (info.get("rarity") or "common") if colored else "common"
+
+
+def printed_collector(info):
+    """True for printings with the Magic 2015 collector line."""
+    released = _released(info)
+    return released >= MAGIC_2015 if released else str(info.get("frame") or "") == "2015"
+
+
+def collector_text(info, mode):
+    """"R • M19" (rarity letter, set code) per mode: "auto" only for cards
+    printed with it, "always", or "off"."""
+    if mode == "off" or not info or (mode == "auto" and not printed_collector(info)):
+        return ""
+    parts = [p for p in (rarity_letter(info), (info.get("set") or "").upper()) if p]
+    return " \u2022 ".join(parts)
+
+
+def print_year(info):
+    """The printing's year ("1993"), or "" without a date."""
+    year = _released(info)[:4]
+    return year if year.isdigit() else ""
 
 
 def _stats_text(info):
@@ -1951,7 +2010,7 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
             area = (insets[0] + mx, insets[1] + my, size[0] - insets[2] - mx, size[1] - insets[3] - my)
             show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost", "type_line", "set_style",
-                                      "rarity_text", "stats")}
+                                      "collector", "year", "stats")}
             return frames.draw_framed(canvas, art, info, s["frame"], show, area, s["split_colors"])
     return draw_overlay(render_to_canvas(art, size, s["background"]), info, s, insets)
 

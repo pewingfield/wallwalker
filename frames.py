@@ -481,7 +481,7 @@ def _fit_font(weight, size, text, max_width):
 
 def _set_symbol(info, height):
     """RGBA image of the set symbol as printed (rarity gradient, outline)."""
-    return mw.set_symbol_image(info.get("set"), info.get("rarity") or "common", height)
+    return mw.set_symbol_image(info.get("set"), mw.symbol_rarity(info), height)
 
 
 # --- the frame ------------------------------------------------------------
@@ -612,7 +612,7 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     # Type line left, set symbol right (or the set code, per set_style).
     sym_w = 0
     set_style = show.get("set_style", "symbol")
-    if show.get("set_symbol") and set_style in ("symbol", "both"):
+    if show.get("set_symbol") and set_style in ("symbol", "both") and mw.printed_symbol(info):
         sym = _set_symbol(info, round(bar * 0.80))
         if sym:
             sym_w = sym.width
@@ -625,44 +625,48 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
                          text_x1 - text_x0 - sym_w - pad)
         _text(out, (text_x0, type_y + bar / 2), type_line, font, ink, shadow)
 
-    # Bottom line on the border, like the real card's: artist on the left,
-    # the collector info (rarity letter, set code) and power/toughness on
-    # the right.
+    # The bottom border, laid out like the real card's: the collector line
+    # ("R • M19", only where the card printed one - see collector_text) above
+    # the artist on the left, the year on the right; power/toughness (or the
+    # loyalty/defense badge) straddles the frame's bottom edge at the right.
     fill = (20, 20, 20, 255) if sum(border) > 450 else (236, 236, 236, 255)
-    credit_font = serif("regular", max(9, round(g["credit"] * 0.58)))
-    credit_y = H - b // 2 - g["credit"] / 2
+    credit_h = g["credit"]
+    zone_top, zone_bot = H - b - credit_h, H - max(2, b // 3)
+    collector = mw.collector_text(info, show.get("collector", "auto"))
+    if show.get("set_symbol") and set_style in ("code", "both") and info.get("set") \
+            and info["set"].upper() not in collector:
+        # "Set shown as: code" on a card without a collector line: the code here.
+        collector = " \u2022 ".join(p for p in (collector, info["set"].upper()) if p)
+    two_lines = bool(collector)
+    font_px = max(8, round((zone_bot - zone_top) * (0.40 if two_lines else 0.48)))
+    credit_font = serif("regular", font_px)
+    if two_lines:
+        line1_y = zone_top + (zone_bot - zone_top) * 0.30
+        line2_y = zone_top + (zone_bot - zone_top) * 0.74
+    else:
+        line1_y = line2_y = (zone_top + zone_bot) / 2
     right = ax + aw
-    # Stats sit on the bottom line too, sized to fit the border (the
-    # loyalty/defense badges are taller than they are wide, so smaller).
-    room = g["credit"] + b - 4
-    size = max(8, round(g["credit"] * 0.62))
-    ink = (20, 20, 20, 255) if sum(border) > 450 else None
-    stats = mw.stats_tile(info, show.get("stats", "auto"), size, ink)
-    if stats and stats[1][3] - stats[1][1] > room:
-        stats = mw.stats_tile(info, show.get("stats", "auto"),
-                              max(7, round(size * room / (stats[1][3] - stats[1][1]))), ink)
+    zone_h = zone_bot - zone_top
+    ink_dark = (20, 20, 20, 255) if sum(border) > 450 else None
+    stats = mw.stats_tile(info, show.get("stats", "auto"), max(8, round(zone_h * 0.55)), ink_dark)
+    if stats and stats[1][3] - stats[1][1] > zone_h * 0.95:
+        tall = stats[1][3] - stats[1][1]
+        stats = mw.stats_tile(info, show.get("stats", "auto"), max(7, round(zone_h * 0.55 * zone_h * 0.95 / tall)),
+                              ink_dark)
     if stats:
         tile, ink = stats
         iw, ih = ink[2] - ink[0], ink[3] - ink[1]
-        sx = right - iw - ink[0]
-        sy = round(credit_y - ih / 2) - ink[1]
-        out.alpha_composite(tile, (sx, sy))
-        right -= iw + max(6, g["credit"] // 3)
-    collector = []
-    if show.get("rarity_text"):
-        letter = mw.rarity_letter(info)
-        if letter:
-            collector.append(letter)
-    if show.get("set_symbol") and set_style in ("code", "both") and info.get("set"):
-        collector.append(info["set"].upper())
+        out.alpha_composite(tile, (right - iw - ink[0], round((zone_top + zone_bot) / 2 - ih / 2) - ink[1]))
+        right -= iw + max(8, credit_h // 3)
+    year = mw.print_year(info) if show.get("year", True) else ""
+    if year:
+        yw = credit_font.getbbox(year)[2]
+        _text(out, (right - yw, line2_y), year, credit_font, fill)
     if collector:
-        text = " \u2022 ".join(collector)
-        cw = credit_font.getbbox(text)[2]
-        _text(out, (right - cw, credit_y), text, credit_font, fill)
-        right -= cw + max(6, g["credit"] // 3)
+        _text(out, (ax, line1_y), collector, credit_font, fill)
     if show.get("artist") and info.get("artist"):
         credit = ("Illus. " if style in ("retro", "classic") else "") + info["artist"]
-        _text(out, (ax, credit_y), credit, credit_font, fill)
+        _text(out, (ax, line2_y), credit, credit_font, fill)
     return out
 
 

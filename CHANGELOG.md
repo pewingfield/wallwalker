@@ -5,6 +5,7 @@ Each release's notes on GitHub come from its section here.
 ## 1.0.27
 
 - **Set code shown once, on the artist's line.** With "Set shown as: Symbol and code" the code appeared twice (in its own line with the rarity letter, and again after the artist). The rarity and set code now sit on the artist's line right after the symbol ("- Yongjae Choi [symbol] U • M19"), once.
+- **Parent set code option.** Appearance > "Parent set code" shows a promo's or Art Series card's main set (ORI instead of PORI, HOB instead of AHOB).
 
 ## 1.0.26
 

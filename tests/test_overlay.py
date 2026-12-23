@@ -76,3 +76,12 @@ def test_printed_era_rules():
     # Files from before the date was stored fall back to the frame.
     assert m.symbol_rarity({"set": "mir", "rarity": "rare", "frame": "1997"}) == "common"
     assert m.printed_collector({"frame": "2015"}) and not m.printed_collector({"frame": "2003"})
+
+
+def test_display_set_code_parent(monkeypatch):
+    import mtg_wallpapers as m
+    monkeypatch.setattr(m, "_load_scryfall_set_info", lambda: {"parent": {"pori": "ori", "ahob": "hob"}})
+    assert m.display_set_code({"set": "pori"}) == "PORI"
+    assert m.display_set_code({"set": "pori"}, True) == "ORI"
+    assert m.display_set_code({"set": "m19"}, True) == "M19"
+    assert m.collector_text({"set": "ahob", "rarity": "common", "released": "2026-01-01"}, "auto", True) == "C \u2022 HOB"

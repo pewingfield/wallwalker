@@ -256,6 +256,7 @@ the log says which line and the defaults are used.
 | `overlay_name` / `overlay_artist` / `overlay_type_line` / `overlay_set_symbol` / `overlay_mana_cost` | `true` | What's drawn over each card (tray -> *Appearance...* sets all the `overlay_` settings) |
 | `overlay_set_style` | `"symbol"` | How the set is shown: `symbol`, `code` ("FRA") or `both`. The symbol follows the printing: none on Alpha through Fifth Edition, plain black until Exodus |
 | `overlay_collector` | `"auto"` | The "R • M19" line (rarity letter and set code): `auto` only on cards printed with one (Magic 2015 on), `always`, or `off` |
+| `overlay_parent_set` | `false` | Show the parent set's code for promos, Art Series and other sub-sets (ORI rather than PORI) |
 | `overlay_year` | `true` | Card layout: the printing's year (e.g. 1993) on the bottom line |
 | `overlay_stats` | `"auto"` | Power/toughness (and loyalty, defense): `auto` follows how the card was printed (sword and shield on the Portal sets, plain text on other 1993/1997 frames, a box on 2003 and later), or always `box`, `icons` (sword and shield), `plain`, `off` |
 | `overlay_caption_corner` | `"bottom-right"` | Where the name and artist go: `"bottom-right"`, `"bottom-left"`, `"top-right"`, `"top-left"` |

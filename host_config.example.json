@@ -41,6 +41,7 @@
   "overlay_set_style": "symbol",
   "overlay_collector": "auto",
   "overlay_year": true,
+  "overlay_parent_set": false,
   "overlay_stats": "auto",
   "overlay_caption_corner": "bottom-right",
   "overlay_mana_corner": "top-right",

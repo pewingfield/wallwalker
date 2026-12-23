@@ -632,11 +632,12 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
     fill = (20, 20, 20, 255) if sum(border) > 450 else (236, 236, 236, 255)
     credit_h = g["credit"]
     zone_top, zone_bot = H - b - credit_h, H - max(2, b // 3)
-    collector = mw.collector_text(info, show.get("collector", "auto"))
+    collector = mw.collector_text(info, show.get("collector", "auto"), show.get("parent_set", False))
     if show.get("set_symbol") and set_style in ("code", "both") and info.get("set") \
-            and info["set"].upper() not in collector:
+            and mw.display_set_code(info, show.get("parent_set", False)) not in collector:
         # "Set shown as: code" on a card without a collector line: the code here.
-        collector = " \u2022 ".join(p for p in (collector, info["set"].upper()) if p)
+        collector = " \u2022 ".join(p for p in (collector, mw.display_set_code(info, show.get("parent_set", False)))
+                                     if p)
     two_lines = bool(collector)
     font_px = max(8, round((zone_bot - zone_top) * (0.40 if two_lines else 0.48)))
     credit_font = serif("regular", font_px)

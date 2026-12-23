@@ -1502,6 +1502,7 @@ OVERLAY_DEFAULTS = {
     "set_style": "symbol",           # set: "symbol" (Keyrune glyph), "code" ("FRA") or "both"
     "collector": "auto",             # "R • M19" line: "auto" (cards printed with it, 2014 on), "always", "off"
     "year": True,                    # card layout: the printing's year ("1993") on the bottom line
+    "parent_set": False,             # set code of the parent set (ORI) instead of a promo/Art Series one (PORI)
     "type_line": True,               # "Legendary Creature — Elf Druid" under the name
     "stats": "auto",                 # power/toughness (loyalty, defense): see STATS_STYLES
 }
@@ -1585,6 +1586,7 @@ def overlay_style(style):
     if s["collector"] not in ("auto", "always", "off"):
         s["collector"] = OVERLAY_DEFAULTS["collector"]
     s["year"] = bool(s["year"])
+    s["parent_set"] = bool(s["parent_set"])
     if s["set_style"] not in ("symbol", "code", "both"):
         s["set_style"] = OVERLAY_DEFAULTS["set_style"]
     if s["stats"] not in STATS_STYLES:
@@ -1632,12 +1634,12 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
         type_parts.append(stats)
     if type_parts:
         rows.append(_row(type_parts, max(6, artist_size // 2)))
-    collector = collector_text(info, s["collector"])
+    collector = collector_text(info, s["collector"], s["parent_set"])
     parts, nudges = [], {}
     artist = info.get("artist") or ""
     if s["artist"] and artist:
         parts.append(_text_tile(f"- {artist}", _get_font(artist_size, artist)))
-    set_code = (info.get("set") or "").upper()
+    set_code = display_set_code(info, s["parent_set"])
     if s["set_symbol"] and set_code and s["set_style"] in ("symbol", "both") and printed_symbol(info):
         symbol = set_symbol_image(info["set"], symbol_rarity(info), int(artist_size * SET_ICON_SCALE))
         if symbol:
@@ -1744,12 +1746,26 @@ def printed_collector(info):
     return released >= MAGIC_2015 if released else str(info.get("frame") or "") == "2015"
 
 
-def collector_text(info, mode):
+def display_set_code(info, parent_only=False):
+    """The set code to show: the printing's own (PORI, AHOB), or with
+    parent_only its parent set's (ORI, HOB) for promos, Art Series and
+    other sub-sets, from Scryfall's set list."""
+    code = (info.get("set") or "").lower()
+    if parent_only and code:
+        try:
+            parent = (_load_scryfall_set_info().get("parent") or {}).get(code)
+        except Exception:
+            parent = None
+        code = parent or code
+    return code.upper()
+
+
+def collector_text(info, mode, parent_only=False):
     """"R • M19" (rarity letter, set code) per mode: "auto" only for cards
     printed with it, "always", or "off"."""
     if mode == "off" or not info or (mode == "auto" and not printed_collector(info)):
         return ""
-    parts = [p for p in (rarity_letter(info), (info.get("set") or "").upper()) if p]
+    parts = [p for p in (rarity_letter(info), display_set_code(info, parent_only)) if p]
     return " \u2022 ".join(parts)
 
 
@@ -1983,7 +1999,7 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
             area = (insets[0] + mx, insets[1] + my, size[0] - insets[2] - mx, size[1] - insets[3] - my)
             show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost", "type_line", "set_style",
-                                      "collector", "year", "stats")}
+                                      "collector", "year", "stats", "parent_set")}
             return frames.draw_framed(canvas, art, info, s["frame"], show, area, s["split_colors"])
     return draw_overlay(render_to_canvas(art, size, s["background"]), info, s, insets)
 

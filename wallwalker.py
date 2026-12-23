@@ -124,6 +124,7 @@ DEFAULTS = {
     "overlay_set_style": "symbol",  # set: symbol | code ("FRA") | both
     "overlay_collector": "auto",    # "R • M19" collector line: auto (cards printed with one, 2014 on) | always | off
     "overlay_year": True,           # card layout: the printing's year on the bottom line
+    "overlay_parent_set": False,    # set code of the parent set (ORI) instead of a promo/Art Series one (PORI)
     "overlay_stats": "auto",     # power/toughness: auto (by frame era) | box | icons (sword/shield) | plain | off
     "overlay_caption_corner": "bottom-right",  # bottom-right | bottom-left | top-right | top-left
     "overlay_mana_corner": "top-right",
@@ -2766,7 +2767,8 @@ class AppearanceWindow:
         ttk.Label(controls, text="Show").grid(row=row, column=0, sticky="w")
         for key, label in (("overlay_name", "Card name"), ("overlay_artist", "Artist"),
                            ("overlay_type_line", "Type line"),
-                           ("overlay_set_symbol", "Set"), ("overlay_year", "Year (card layout)"),
+                           ("overlay_set_symbol", "Set"), ("overlay_parent_set", "Parent set code (ORI, not PORI)"),
+                           ("overlay_year", "Year (card layout)"),
                            ("overlay_mana_cost", "Mana cost")):
             self.vars[key] = tk.BooleanVar()
             ttk.Checkbutton(controls, text=label, variable=self.vars[key],

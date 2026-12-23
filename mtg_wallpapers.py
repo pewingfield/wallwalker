@@ -1633,8 +1633,6 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
     if type_parts:
         rows.append(_row(type_parts, max(6, artist_size // 2)))
     collector = collector_text(info, s["collector"])
-    if collector:
-        rows.append(_text_tile(collector, _get_font(max(7, round(artist_size * 0.85))), fill=(225, 225, 225, 225)))
     parts, nudges = [], {}
     artist = info.get("artist") or ""
     if s["artist"] and artist:
@@ -1647,7 +1645,11 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
             nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
         elif s["set_style"] == "symbol":
             parts.append(_text_tile(set_code, _get_font(artist_size)))   # no glyph for this set: its code
-    if s["set_symbol"] and set_code and s["set_style"] in ("code", "both"):
+    # Set code and rarity on the artist's line, after the symbol: the
+    # collector text ("U • M19") already carries the code, so it's shown once.
+    if collector:
+        parts.append(_text_tile(collector, _get_font(artist_size)))
+    elif s["set_symbol"] and set_code and s["set_style"] in ("code", "both"):
         parts.append(_text_tile(set_code, _get_font(artist_size)))
     if parts:
         rows.append(_row(parts, max(SET_ICON_GAP_MIN_PX, artist_size // 3), nudges))

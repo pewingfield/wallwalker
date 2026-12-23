@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.27
+
+- **Set code shown once, on the artist's line.** With "Set shown as: Symbol and code" the code appeared twice (in its own line with the rarity letter, and again after the artist). The rarity and set code now sit on the artist's line right after the symbol ("- Yongjae Choi [symbol] U • M19"), once.
+
 ## 1.0.26
 
 - **No more re-checking every Art Series card.** 1.0.23-1.0.25 checked all of them once more, assuming cards already the right way up would stay put. They didn't always: the check compares against the normal printing's differently cropped art, and on art that had already been turned it could call a close one upside down, flipping correct cards (12 on the maintainer's library, put back by hand). Cards are now checked once, and again only when the file is downloaded fresh. The 1.0.23 fallback that compared a card with other cards by the same artist is gone too: different art can't say which way is up.

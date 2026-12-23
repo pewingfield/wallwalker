@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.25
+
+- **Card layout follows the new caption options.** With *Frame layout: Card layout*, the type line can be hidden, the set shows as its symbol, code or both, and the bottom line on the border carries the collector info like a real card (rarity letter and set code, e.g. "R • M19") plus the power/toughness (or loyalty/defense badge) at the right. Plain and sword-and-shield stats use dark ink on white-bordered cards.
+
 ## 1.0.24
 
 - **Share your card turns.** Cards you turn by hand are collected, and Tray > Tools > Share card turns opens a prefilled GitHub issue listing them (one click to submit, no GitHub token involved). A GitHub workflow reads it: the maintainer's reports go straight into `rotation_overrides.json`, anyone else's are counted, and once three different people (on accounts at least 30 days old) report the same turn for the same card, a pull request proposes it for the maintainer to merge. Either way fixes reach installs only in a signed release, so nobody can push turns to you directly.

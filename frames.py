@@ -609,25 +609,60 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
         font = _fit_font("bold", round(bar * 0.54), info["name"], text_x1 - text_x0 - cost_w - pad)
         _text(out, (text_x0, title_y + bar / 2), info["name"], font, ink, shadow)
 
-    # Type line left, set symbol right.
+    # Type line left, set symbol right (or the set code, per set_style).
     sym_w = 0
-    if show.get("set_symbol"):
+    set_style = show.get("set_style", "symbol")
+    if show.get("set_symbol") and set_style in ("symbol", "both"):
         sym = _set_symbol(info, round(bar * 0.80))
         if sym:
             sym_w = sym.width
             out.alpha_composite(sym, (text_x1 - sym.width, type_y + (bar - sym.height) // 2))
-    if info.get("type_line"):
+        else:
+            set_style = "code"   # no symbol for this set: show its code instead
+    if show.get("type_line", True) and info.get("type_line"):
         type_line = info["type_line"].replace(" // ", " / ")
         font = _fit_font("bold" if barred else "regular", round(bar * 0.46), type_line,
                          text_x1 - text_x0 - sym_w - pad)
         _text(out, (text_x0, type_y + bar / 2), type_line, font, ink, shadow)
 
-    # Artist credit on the border, like the real card's bottom line.
+    # Bottom line on the border, like the real card's: artist on the left,
+    # the collector info (rarity letter, set code) and power/toughness on
+    # the right.
+    fill = (20, 20, 20, 255) if sum(border) > 450 else (236, 236, 236, 255)
+    credit_font = serif("regular", max(9, round(g["credit"] * 0.58)))
+    credit_y = H - b // 2 - g["credit"] / 2
+    right = ax + aw
+    # Stats sit on the bottom line too, sized to fit the border (the
+    # loyalty/defense badges are taller than they are wide, so smaller).
+    room = g["credit"] + b - 4
+    size = max(8, round(g["credit"] * 0.62))
+    ink = (20, 20, 20, 255) if sum(border) > 450 else None
+    stats = mw.stats_tile(info, show.get("stats", "auto"), size, ink)
+    if stats and stats[1][3] - stats[1][1] > room:
+        stats = mw.stats_tile(info, show.get("stats", "auto"),
+                              max(7, round(size * room / (stats[1][3] - stats[1][1]))), ink)
+    if stats:
+        tile, ink = stats
+        iw, ih = ink[2] - ink[0], ink[3] - ink[1]
+        sx = right - iw - ink[0]
+        sy = round(credit_y - ih / 2) - ink[1]
+        out.alpha_composite(tile, (sx, sy))
+        right -= iw + max(6, g["credit"] // 3)
+    collector = []
+    if show.get("rarity_text"):
+        letter = mw.rarity_letter(info)
+        if letter:
+            collector.append(letter)
+    if show.get("set_symbol") and set_style in ("code", "both") and info.get("set"):
+        collector.append(info["set"].upper())
+    if collector:
+        text = " \u2022 ".join(collector)
+        cw = credit_font.getbbox(text)[2]
+        _text(out, (right - cw, credit_y), text, credit_font, fill)
+        right -= cw + max(6, g["credit"] // 3)
     if show.get("artist") and info.get("artist"):
         credit = ("Illus. " if style in ("retro", "classic") else "") + info["artist"]
-        fill = (20, 20, 20, 255) if sum(border) > 450 else (236, 236, 236, 255)
-        font = serif("regular", max(9, round(g["credit"] * 0.58)))
-        _text(out, (ax, H - b // 2 - g["credit"] / 2), credit, font, fill)
+        _text(out, (ax, credit_y), credit, credit_font, fill)
     return out
 
 

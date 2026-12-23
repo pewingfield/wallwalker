@@ -1720,6 +1720,13 @@ def rarity_letter(info):
     return RARITY_LETTERS.get((info.get("rarity") or "").lower(), "")
 
 
+def _plain_tile(text, font, fill, pad=2):
+    l, t, r, b = font.getbbox(text)
+    tile = Image.new("RGBA", (r - l + 2 * pad, b - t + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(tile).text((pad - l, pad - t), text, font=font, fill=fill)
+    return tile, (pad, pad, pad + r - l, pad + b - t)
+
+
 def _stats_text(info):
     """("pt", "2/3"), ("loyalty", "4"), ("defense", "5") or None."""
     p, t = info.get("power") or "", info.get("toughness") or ""
@@ -1806,7 +1813,7 @@ def _badge_tile(text, font, size, kind):
     return im, (2, 2, 2 + bw, 2 + bh)
 
 
-def stats_tile(info, mode, size):
+def stats_tile(info, mode, size, ink=None):
     """Power/toughness (or loyalty/defense) as an overlay tile, or None.
     mode: one of STATS_STYLES; "auto" picks plain text for the 1993/1997
     frames and a box for 2003 and later."""
@@ -1826,16 +1833,23 @@ def stats_tile(info, mode, size):
     if mode == "icons" and kind != "pt":
         mode = "box"
     font = _bold_font(max(8, round(size * 1.05)))
+    # ink: text/icon color for plain and icons (default white with a shadow;
+    # the card layout passes dark ink on a white border, no shadow).
+    fill = ink or (255, 255, 255, 235)
+    if ink:
+        text_tile = lambda t: _plain_tile(t, font, fill)
+        icon_tile = lambda im: (im, (0, 0, im.width, im.height))
+    else:
+        text_tile = lambda t: _text_tile(t, font, fill=fill)
+        icon_tile = lambda im: _image_tile(im, shadow_alpha=160, offsets=((1, 1), (2, 2)))
     if mode == "plain":
-        return _text_tile(text, font)
+        return text_tile(text)
     if mode == "icons":
         p, t = text.split("/", 1)
         icon = max(8, round(size * 1.15))
         tight = max(2, size // 6)
-        sword = _row([_image_tile(_sword_icon(icon), shadow_alpha=160, offsets=((1, 1), (2, 2))),
-                      _text_tile(p, font)], tight)
-        shield = _row([_image_tile(_shield_icon(icon), shadow_alpha=160, offsets=((1, 1), (2, 2))),
-                       _text_tile(t, font)], tight)
+        sword = _row([icon_tile(_sword_icon(icon, fill)), text_tile(p)], tight)
+        shield = _row([icon_tile(_shield_icon(icon, fill)), text_tile(t)], tight)
         return _row([sword, shield], max(5, size // 2))
     if kind in ("loyalty", "defense") and mode != "plain":
         return _badge_tile(text, font, size, kind)
@@ -1936,7 +1950,8 @@ def compose_wallpaper(art, size, info, style=None, insets=(0, 0, 0, 0)):
             canvas = render_to_canvas(art, size, s["background"], with_art=False)
             mx, my = round(max(12, size[0] // 60) * s["margin"]), round(max(12, size[1] // 40) * s["margin"])
             area = (insets[0] + mx, insets[1] + my, size[0] - insets[2] - mx, size[1] - insets[3] - my)
-            show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost")}
+            show = {k: s[k] for k in ("name", "artist", "set_symbol", "mana_cost", "type_line", "set_style",
+                                      "rarity_text", "stats")}
             return frames.draw_framed(canvas, art, info, s["frame"], show, area, s["split_colors"])
     return draw_overlay(render_to_canvas(art, size, s["background"]), info, s, insets)
 

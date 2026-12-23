@@ -2,6 +2,16 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.23
+
+- **Sideways Art Series cards, properly this time.** Three gaps closed:
+  - A re-downloaded wallpaper (after an update re-renders it, or a fix to the manual list) kept its old "already checked" mark, so it stayed in the raw, often sideways orientation without ever being checked again. Downloads now clear that mark, and this version checks every Art Series wallpaper once more; ones already the right way up stay as they are.
+  - Art Series cards whose name adds a variant, like "Plains (Summer)", are now matched with the normal printing ("Plains").
+  - When no printing with the same name exists, the artist's cards in the parent set (AHOB for The Hobbit art cards, HOB) are compared, accepting only a clear match. Wallwalker's log counts any that are still left without a match.
+- **Turn a card by hand.** Tray > Current cards > the card > Turn left / Turn right / Turn upside down turns the wallpaper file at once, the automatic check leaves it alone afterwards, and the turn is redone if the file is ever downloaded again. The log records each turn with the card's id.
+- **Set code and rarity letter.** Appearance > "Set shown as" picks the set symbol, its code (FRA, TRK) or both; "Rarity letter" adds C, U, R, M (L for basic lands, S/B/T for special rarities), in the rarity's color.
+- **Planeswalker loyalty and battle defense badges.** Loyalty is drawn in the planeswalker's crest shape and defense in the battle shield, instead of the square box.
+
 ## 1.0.22
 
 - **Type line and power/toughness in the caption.** Under the card name: its type line ("Legendary Creature — Elf Druid") and its stats: power/toughness, a planeswalker's loyalty, or a battle's defense. Power/toughness follows how the card was printed by default: a sword and shield for the Portal sets (Portal, Portal Second Age, Portal Three Kingdoms), plain text for other 1993 and 1997 frames, a box for 2003 and later. It can also always be a box, plain text, or a sword and shield, or be hidden. Both are in *Appearance...* ("Type line", "Power/toughness").

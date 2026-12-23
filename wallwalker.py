@@ -121,6 +121,8 @@ DEFAULTS = {
     "overlay_set_symbol": True,
     "overlay_mana_cost": True,
     "overlay_type_line": True,   # type line under the name
+    "overlay_set_style": "symbol",  # set: symbol | code ("FRA") | both
+    "overlay_rarity_text": False,   # rarity letter after the set (C, U, R, M; L for basic lands)
     "overlay_stats": "auto",     # power/toughness: auto (by frame era) | box | icons (sword/shield) | plain | off
     "overlay_caption_corner": "bottom-right",  # bottom-right | bottom-left | top-right | top-left
     "overlay_mana_corner": "top-right",
@@ -1621,6 +1623,10 @@ def _current_card_item(state, index):
         pystray.Menu(
             pystray.MenuItem("Open on Scryfall", lambda icon, item: UI_ACTIONS.put(("card_open", index))),
             pystray.MenuItem("Never show this card", lambda icon, item: UI_ACTIONS.put(("card_block", index))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Turn left", lambda icon, item: UI_ACTIONS.put(("card_turn", index, 90))),
+            pystray.MenuItem("Turn right", lambda icon, item: UI_ACTIONS.put(("card_turn", index, 270))),
+            pystray.MenuItem("Turn upside down", lambda icon, item: UI_ACTIONS.put(("card_turn", index, 180))),
         ),
         visible=lambda item: current_card_label(state, index) != "")
 
@@ -2696,6 +2702,7 @@ BACKGROUND_LABELS = {"blur": "Blurred art", "color": "Solid color", "black": "Bl
 FRAME_LAYOUT_LABELS = {"sides": "Borders beside the art", "card": "Card layout"}
 FRAME_LABELS = {"none": "None", "card": "Card's own era", "modern": "Modern (2015)",
                 "m2003": "2003", "retro": "Retro (1997)", "classic": "Classic (1993)", "future": "Future Sight"}
+SET_STYLE_LABELS = {"symbol": "Symbol", "code": "Code (FRA)", "both": "Symbol and code"}
 STATS_LABELS = {"auto": "As printed", "box": "Box", "icons": "Sword and shield",
                 "plain": "Plain text", "off": "Hidden"}
 CARDS_LABELS = {"auto": "Auto (more on ultrawides)", "1": "1", "2": "2", "3": "3"}
@@ -2730,7 +2737,8 @@ class AppearanceWindow:
         ttk.Label(controls, text="Show").grid(row=row, column=0, sticky="w")
         for key, label in (("overlay_name", "Card name"), ("overlay_artist", "Artist"),
                            ("overlay_type_line", "Type line"),
-                           ("overlay_set_symbol", "Set symbol"), ("overlay_mana_cost", "Mana cost")):
+                           ("overlay_set_symbol", "Set"), ("overlay_rarity_text", "Rarity letter"),
+                           ("overlay_mana_cost", "Mana cost")):
             self.vars[key] = tk.BooleanVar()
             ttk.Checkbutton(controls, text=label, variable=self.vars[key],
                             command=self._changed).grid(row=row, column=1, sticky="w")
@@ -2747,6 +2755,7 @@ class AppearanceWindow:
 
         combo("overlay_caption_corner", "Name and artist", CORNER_LABELS)
         combo("overlay_mana_corner", "Mana cost", CORNER_LABELS)
+        combo("overlay_set_style", "Set shown as", SET_STYLE_LABELS)
         combo("overlay_stats", "Power/toughness", STATS_LABELS)
         combo("overlay_frame", "Card frame", FRAME_LABELS)
         combo("overlay_frame_layout", "Frame layout", FRAME_LAYOUT_LABELS)
@@ -3182,6 +3191,27 @@ def main():
                     log.info("Blocked %s (%s)", card_name(path), cid)
                     notify(f"You won't see {card_name(path)} again (undo: Tools > Unblock all cards).")
                     rotator.fill([w])
+        elif name == "card_turn":
+            index, angle = action[1], action[2]
+            w = windows[index] if index < len(windows) else None
+            path = getattr(w, "current_path", None)
+            if path is None:
+                return
+            path = Path(path)
+            try:
+                import mtg_wallpapers
+
+                mtg_wallpapers.rotate_wallpaper(path, angle)
+                total = mtg_wallpapers.record_user_rotation(path.parent, path.name, angle)
+            except Exception:
+                log.exception("Could not turn %s", path.name)
+                notify(f"Couldn't turn {card_name(path)}.")
+                return
+            # The id and total turn are what a permanent fix in
+            # rotation_overrides.py needs (degrees clockwise there).
+            log.info("Turned by hand: %s by %d (total %d counter-clockwise, override value %d) id %s",
+                     path.name, angle, total, (-total) % 360, card_id(path))
+            w.show(path, getattr(w, "current_companions", ()))
         elif name == "card_filter":
             from tkinter import simpledialog
 

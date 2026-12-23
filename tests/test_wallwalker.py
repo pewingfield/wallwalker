@@ -236,7 +236,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
     items = _items(wallwalker.build_tray_icon(state))
     assert [i.label for i in items] == ["RGB sync is off", "RGB sync", "Pause rotation", "Show a card...",
                                         "Appearance...", "Follow Scryfall", "Skip to next card",
-                                        *["Open on Scryfall", "Never show this card"] * 4,
+                                        *["Open on Scryfall", "Never show this card", "Turn left", "Turn right", "Turn upside down"] * 4,
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "", "Refresh card library", "Stop library refresh",
                                         "Unblock all cards (0)", "Filter cards...", "Fix lighting conflicts...", "Open wallpaper folder",
@@ -273,7 +273,8 @@ def test_tray_clicks_only_enqueue(fake_pystray):
         if item.enabled:
             item(icon)
     assert _drain() == [("toggle_rgb",), ("toggle_pause",), ("picker",), ("appearance",), ("toggle_scryfall",), ("skip",),
-                        *[a for i in range(4) for a in (("card_open", i), ("card_block", i))],
+                        *[a for i in range(4) for a in (("card_open", i), ("card_block", i), ("card_turn", i, 90),
+                                                         ("card_turn", i, 270), ("card_turn", i, 180))],
                         ("setup_openrgb",),
                         ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",), ("fix_conflicts",),
                         ("open_wallpapers",),

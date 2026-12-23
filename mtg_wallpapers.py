@@ -1357,11 +1357,65 @@ def _lead_artist(artist):
     return (artist or "").split(" & ")[0].strip().lower()
 
 
+FALLBACK_MIN_SCORE = 0.45
+ORIENTATION_CHECK_VERSION = 2
+USER_ROTATIONS_FILE = "user_rotations.json"
+
+
+def _base_name(name):
+    """"Plains (Summer)" -> "plains": Art Series cards sometimes add a
+    variant to the name that the normal printing doesn't have."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", name or "").strip().lower()
+
+
+def user_rotations_path(images_dir):
+    return Path(images_dir).parent / ".meta" / USER_ROTATIONS_FILE
+
+
+def load_user_rotations(images_dir):
+    """{filename: degrees} for wallpapers turned by hand from the tray. The
+    automatic check leaves them alone."""
+    try:
+        return json.loads(user_rotations_path(images_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def record_user_rotation(images_dir, filename, angle):
+    """Note a hand turn (counter-clockwise degrees, as Image.rotate takes
+    it). Stored as the total turn from the downloaded image - including any
+    turn the automatic check had made - so a re-download can redo it."""
+    path = user_rotations_path(images_dir)
+    data = load_user_rotations(images_dir)
+    if filename not in data:
+        try:
+            lib_state = json.loads((path.parent / "state.json").read_text(encoding="utf-8"))
+            base = int((lib_state.get("orientation_checked") or {}).get(filename) or 0)
+        except (OSError, ValueError, TypeError):
+            base = 0
+    else:
+        base = data[filename]
+    data[filename] = (base + angle) % 360
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+    return data[filename]
+
+
 def fix_art_series_orientation(cards, state, images_dir):
     """Check each Art Series wallpaper (once) against its normal
     printing's art and turn it if it's sideways or upside down."""
+    if state.get("orientation_check_version") != ORIENTATION_CHECK_VERSION:
+        # Check everything once more: until 1.0.23 a re-downloaded file kept
+        # its old "checked" mark, so re-rendered cards could sit sideways
+        # unseen, and name/set matching has widened. Files already the right
+        # way up compare best at 0 and stay as they are.
+        state["orientation_checked"] = {}
+        state["orientation_check_version"] = ORIENTATION_CHECK_VERSION
     checked = state.setdefault("orientation_checked", {})
-    siblings_by_illustration, siblings_by_name = {}, {}
+    user_turned = load_user_rotations(images_dir)
+    siblings_by_illustration, siblings_by_name, siblings_by_set_artist = {}, {}, {}
     art_series = []
     for card in cards:
         for tgt in image_targets(card):
@@ -1370,31 +1424,56 @@ def fix_art_series_orientation(cards, state, images_dir):
             else:
                 if tgt.get("illustration_id"):
                     siblings_by_illustration.setdefault(tgt["illustration_id"], tgt["filename"])
-                siblings_by_name.setdefault((tgt["name"], _lead_artist(tgt["artist"])), []).append(tgt["filename"])
+                artist = _lead_artist(tgt["artist"])
+                siblings_by_name.setdefault((_base_name(tgt["name"]), artist), []).append(tgt["filename"])
+                siblings_by_set_artist.setdefault(((tgt.get("set") or "").lower(), artist), []).append(
+                    (tgt.get("illustration_id"), tgt["filename"]))
     turned = 0
+    unmatched = 0
     for tgt in art_series:
         name = tgt["filename"]
-        if name in checked or tgt.get("manual_rotation"):
+        if name in checked or tgt.get("manual_rotation") or name in user_turned:
             continue
         path = images_dir / name
-        # The same illustration first; failing that every printing with the
-        # same name and artist (an artist can paint a card more than once -
-        # the best-matching one is the same art).
+        artist = _lead_artist(tgt["artist"])
+        # The same illustration first; then every printing with the same
+        # name (minus a "(Summer)"-style variant suffix the Art Series card
+        # adds) and artist - an artist can paint a card more than once, the
+        # best-matching one is the same art.
         candidates = [siblings_by_illustration.get(tgt.get("illustration_id"))] + \
-            siblings_by_name.get((tgt["name"], _lead_artist(tgt["artist"])), [])
-        candidates = [c for c in dict.fromkeys(candidates) if c and (images_dir / c).exists()]
+            siblings_by_name.get((_base_name(tgt["name"]), artist), [])
+        candidates = [c for c in dict.fromkeys(candidates) if c and (images_dir / c).exists()][:6]
+        fallback = False
+        if not candidates:
+            # Last resort: that artist's cards in the set the Art Series
+            # belongs to (AHOB -> HOB), one per illustration. A match from
+            # here must be much clearer (FALLBACK_MIN_SCORE): the art could
+            # be any of them.
+            parent = (tgt.get("set") or "").lower()
+            parent = parent[1:] if parent.startswith("a") else parent
+            seen = {}
+            for ill, fname in siblings_by_set_artist.get((parent, artist), []):
+                if (images_dir / fname).exists():
+                    seen.setdefault(ill or fname, fname)
+            candidates = list(seen.values())[:12]
+            fallback = True
         if not path.exists() or not candidates:
+            unmatched += path.exists()
             continue   # checked once both are downloaded
         try:
             best = None
             with Image.open(path) as art:
                 art.load()
-                for sibling in candidates[:6]:
+                for sibling in candidates:
                     with Image.open(images_dir / sibling) as ref:
                         angle, scores = best_orientation(art, ref)
                     if best is None or max(scores.values()) > max(best[1].values()):
                         best = (angle, scores, sibling)
             angle, scores, sibling = best
+            if fallback and max(scores.values()) < FALLBACK_MIN_SCORE:
+                unmatched += 1
+                checked[name] = 0
+                continue
             if angle:
                 rotate_wallpaper(path, angle)
                 turned += 1
@@ -1405,6 +1484,9 @@ def fix_art_series_orientation(cards, state, images_dir):
             logging.debug("Orientation check failed for %s: %s", name, exc)
     if turned:
         logging.info("Turned %d Art Series wallpaper(s) the right way up", turned)
+    if unmatched:
+        logging.info("%d Art Series wallpaper(s) have no normal printing to compare with - if one is "
+                     "sideways, turn it from the tray (Current cards > the card > Turn ...)", unmatched)
     return turned
 
 
@@ -1432,6 +1514,8 @@ OVERLAY_DEFAULTS = {
     "frame": "none",                 # card-style frame: see frames.FRAME_STYLES
     "frame_layout": "sides",         # "sides": frame fills the bars beside the art; "card": a card's top half
     "split_colors": False,           # sides layout: two-color cards get one color per bar instead of gold
+    "set_style": "symbol",           # set: "symbol" (Keyrune glyph), "code" ("FRA") or "both"
+    "rarity_text": False,            # rarity letter after the set: C, U, R, M (L for basic lands)
     "type_line": True,               # "Legendary Creature — Elf Druid" under the name
     "stats": "auto",                 # power/toughness (loyalty, defense): see STATS_STYLES
 }
@@ -1510,6 +1594,9 @@ def overlay_style(style):
         s["frame_layout"] = "sides"
     s["split_colors"] = bool(s["split_colors"])
     s["type_line"] = bool(s["type_line"])
+    s["rarity_text"] = bool(s["rarity_text"])
+    if s["set_style"] not in ("symbol", "code", "both"):
+        s["set_style"] = OVERLAY_DEFAULTS["set_style"]
     if s["stats"] not in STATS_STYLES:
         s["stats"] = OVERLAY_DEFAULTS["stats"]
     for corner in ("caption_corner", "mana_corner"):
@@ -1559,11 +1646,21 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
     artist = info.get("artist") or ""
     if s["artist"] and artist:
         parts.append(_text_tile(f"- {artist}", _get_font(artist_size, artist)))
-    if s["set_symbol"] and info.get("set"):
+    set_code = (info.get("set") or "").upper()
+    if s["set_symbol"] and set_code and s["set_style"] in ("symbol", "both"):
         symbol = set_symbol_image(info["set"], info.get("rarity") or "common", int(artist_size * SET_ICON_SCALE))
         if symbol:
             parts.append(_image_tile(symbol, shadow_alpha=120, offsets=((1, 1), (2, 2))))
             nudges[len(parts) - 1] = SET_ICON_Y_NUDGE_PX
+        elif s["set_style"] == "symbol":
+            parts.append(_text_tile(set_code, _get_font(artist_size)))   # no glyph for this set: its code
+    if s["set_symbol"] and set_code and s["set_style"] in ("code", "both"):
+        parts.append(_text_tile(set_code, _get_font(artist_size)))
+    if s["rarity_text"]:
+        letter = rarity_letter(info)
+        if letter:
+            parts.append(_text_tile(letter, _bold_font(artist_size),
+                                    fill=RARITY_COLORS.get(info.get("rarity") or "", DEFAULT_RARITY_COLOR)))
     if parts:
         rows.append(_row(parts, max(SET_ICON_GAP_MIN_PX, artist_size // 3), nudges))
     if rows:
@@ -1597,6 +1694,18 @@ def draw_overlay(img, info, style=None, insets=(0, 0, 0, 0)):
             img.paste((0, 0, 0), (ox - pad, oy - pad), halo)
             img.paste(tile, (ox, oy), tile)
     return img
+
+
+RARITY_LETTERS = {"common": "C", "uncommon": "U", "rare": "R", "mythic": "M", "special": "S",
+                  "bonus": "B", "timeshifted": "T"}
+
+
+def rarity_letter(info):
+    """The letter printed in a card's collector line: C, U, R, M (S, B, T
+    for special rarities), and L for basic lands."""
+    if (info.get("type_line") or "").lower().startswith("basic"):
+        return "L"
+    return RARITY_LETTERS.get((info.get("rarity") or "").lower(), "")
 
 
 def _stats_text(info):
@@ -1657,6 +1766,34 @@ def _shield_icon(size, fill=(235, 235, 235, 255)):
     return im.resize((size, size), Image.LANCZOS)
 
 
+def _badge_tile(text, font, size, kind):
+    """Loyalty in the planeswalker crest (flat top, straight sides, pointed
+    bottom), defense in the battle's notched shield, number inside. Drawn
+    4x and scaled down for smooth edges."""
+    l, t, r, b = font.getbbox(text)
+    tw, th = r - l, b - t
+    bw = max(round(size * 1.6), tw + size)
+    bh = round(max(size * 1.9, th * 2.0))
+    k = 4
+    W, H = bw * k, bh * k
+    im = Image.new("RGBA", (W + 4 * k, H + 4 * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    o = 2 * k
+    if kind == "loyalty":
+        pts = [(o, o + H * 0.10), (o + W * 0.5, o), (o + W, o + H * 0.10), (o + W, o + H * 0.62),
+               (o + W * 0.5, o + H), (o, o + H * 0.62)]
+    else:   # defense: shield with a notch in the top edge
+        pts = [(o, o), (o + W * 0.35, o), (o + W * 0.5, o + H * 0.10), (o + W * 0.65, o), (o + W, o),
+               (o + W, o + H * 0.55), (o + W * 0.5, o + H), (o, o + H * 0.55)]
+    d.polygon(pts, fill=(20, 20, 20, 210))
+    d.line(pts + [pts[0]], fill=(230, 230, 230, 230), width=max(k, size * k // 9), joint="curve")
+    im = im.resize((bw + 4, bh + 4), Image.LANCZOS)
+    dd = ImageDraw.Draw(im)
+    cx, cy = 2 + bw / 2, 2 + bh * (0.42 if kind == "loyalty" else 0.44)
+    dd.text((cx - tw / 2 - l, cy - th / 2 - t), text, font=font, fill=(255, 255, 255, 245))
+    return im, (2, 2, 2 + bw, 2 + bh)
+
+
 def stats_tile(info, mode, size):
     """Power/toughness (or loyalty/defense) as an overlay tile, or None.
     mode: one of STATS_STYLES; "auto" picks plain text for the 1993/1997
@@ -1688,8 +1825,9 @@ def stats_tile(info, mode, size):
         shield = _row([_image_tile(_shield_icon(icon), shadow_alpha=160, offsets=((1, 1), (2, 2))),
                        _text_tile(t, font)], tight)
         return _row([sword, shield], max(5, size // 2))
-    # box: the number in a framed plate, like the modern P/T box (loyalty
-    # and defense get the same plate).
+    if kind in ("loyalty", "defense") and mode != "plain":
+        return _badge_tile(text, font, size, kind)
+    # box: the number in a framed plate, like the modern P/T box.
     l, t_, r, b = font.getbbox(text)
     tw, th = r - l, b - t_
     padx, pady = max(4, size // 2), max(3, size // 4)
@@ -2208,6 +2346,7 @@ def main():
         state.pop("rerender_pending", None)
     else:
         session = requests.Session()
+        user_turned = load_user_rotations(IMAGES_DIR)
         successes = skipped = errors = 0
         started = time.time()
         with ThreadPoolExecutor(max_workers=THREADS) as pool:
@@ -2217,6 +2356,17 @@ def main():
                 fn, status, err = future.result()
                 if status == "downloaded":
                     successes += 1
+                    # A fresh download is the raw, possibly sideways image
+                    # again: its earlier orientation check no longer applies
+                    # (stale entries here are how re-rendered Art Series
+                    # cards stayed sideways), and a hand turn is redone.
+                    state.setdefault("orientation_checked", {}).pop(fn, None)
+                    turn = user_turned.get(fn)
+                    if turn:
+                        try:
+                            rotate_wallpaper(IMAGES_DIR / fn, turn)
+                        except Exception as exc:
+                            logging.warning("Couldn't redo the hand turn of %s: %s", fn, exc)
                 elif status == "skipped":
                     skipped += 1
                 else:

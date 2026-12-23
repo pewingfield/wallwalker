@@ -4,6 +4,8 @@ Each release's notes on GitHub come from its section here.
 
 ## 1.0.26
 
+- **No more re-checking every Art Series card.** 1.0.23-1.0.25 checked all of them once more, assuming cards already the right way up would stay put. They didn't always: the check compares against the normal printing's differently cropped art, and on art that had already been turned it could call a close one upside down, flipping correct cards (12 on the maintainer's library, put back by hand). Cards are now checked once, and again only when the file is downloaded fresh.
+
 - **Set details as the card was printed.** By default the set symbol, its colors and the collector line follow the printing's era: no expansion symbol on Alpha through Fifth Edition (and Chronicles, which reused other sets' symbols); plain black symbols until Exodus (1998) colored them by rarity; the "R • M19" rarity-and-set-code line only on cards from Magic 2015 (2014) on. Appearance > "Rarity and set code" can also show it always or never (it replaces 1.0.23's "Rarity letter").
 - **Card layout bottom line, like the real card.** The collector line sits above the artist on the left, the printing's year (e.g. 1993) is on the right, with power/toughness or the loyalty/defense badge at the far right. The year can be turned off in Appearance.
 - Each wallpaper now also stores its printing's release date (added to existing files on the next library refresh, no re-download). Until then, older files go by their frame.
@@ -19,7 +21,7 @@ Each release's notes on GitHub come from its section here.
 ## 1.0.23
 
 - **Sideways Art Series cards, properly this time.** Three gaps closed:
-  - A re-downloaded wallpaper (after an update re-renders it, or a fix to the manual list) kept its old "already checked" mark, so it stayed in the raw, often sideways orientation without ever being checked again. Downloads now clear that mark, and this version checks every Art Series wallpaper once more; ones already the right way up stay as they are.
+  - A re-downloaded wallpaper (after an update re-renders it, or a fix to the manual list) kept its old "already checked" mark, so it stayed in the raw, often sideways orientation without ever being checked again. Downloads now clear that mark, so the fresh file is checked.
   - Art Series cards whose name adds a variant, like "Plains (Summer)", are now matched with the normal printing ("Plains").
   - When no printing with the same name exists, the artist's cards in the parent set (AHOB for The Hobbit art cards, HOB) are compared, accepting only a clear match. Wallwalker's log counts any that are still left without a match.
 - **Turn a card by hand.** Tray > Current cards > the card > Turn left / Turn right / Turn upside down turns the wallpaper file at once, the automatic check leaves it alone afterwards, and the turn is redone if the file is ever downloaded again. The log records each turn with the card's id.

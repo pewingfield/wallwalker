@@ -1360,7 +1360,6 @@ def _lead_artist(artist):
 
 
 FALLBACK_MIN_SCORE = 0.45
-ORIENTATION_CHECK_VERSION = 2
 USER_ROTATIONS_FILE = "user_rotations.json"
 
 
@@ -1420,13 +1419,6 @@ def drop_user_rotations(images_dir, id_prefixes):
 def fix_art_series_orientation(cards, state, images_dir):
     """Check each Art Series wallpaper (once) against its normal
     printing's art and turn it if it's sideways or upside down."""
-    if state.get("orientation_check_version") != ORIENTATION_CHECK_VERSION:
-        # Check everything once more: until 1.0.23 a re-downloaded file kept
-        # its old "checked" mark, so re-rendered cards could sit sideways
-        # unseen, and name/set matching has widened. Files already the right
-        # way up compare best at 0 and stay as they are.
-        state["orientation_checked"] = {}
-        state["orientation_check_version"] = ORIENTATION_CHECK_VERSION
     checked = state.setdefault("orientation_checked", {})
     user_turned = load_user_rotations(images_dir)
     siblings_by_illustration, siblings_by_name, siblings_by_set_artist = {}, {}, {}

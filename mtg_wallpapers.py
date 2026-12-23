@@ -1359,7 +1359,6 @@ def _lead_artist(artist):
     return (artist or "").split(" & ")[0].strip().lower()
 
 
-FALLBACK_MIN_SCORE = 0.45
 USER_ROTATIONS_FILE = "user_rotations.json"
 
 
@@ -1421,7 +1420,7 @@ def fix_art_series_orientation(cards, state, images_dir):
     printing's art and turn it if it's sideways or upside down."""
     checked = state.setdefault("orientation_checked", {})
     user_turned = load_user_rotations(images_dir)
-    siblings_by_illustration, siblings_by_name, siblings_by_set_artist = {}, {}, {}
+    siblings_by_illustration, siblings_by_name = {}, {}
     art_series = []
     for card in cards:
         for tgt in image_targets(card):
@@ -1432,8 +1431,6 @@ def fix_art_series_orientation(cards, state, images_dir):
                     siblings_by_illustration.setdefault(tgt["illustration_id"], tgt["filename"])
                 artist = _lead_artist(tgt["artist"])
                 siblings_by_name.setdefault((_base_name(tgt["name"]), artist), []).append(tgt["filename"])
-                siblings_by_set_artist.setdefault(((tgt.get("set") or "").lower(), artist), []).append(
-                    (tgt.get("illustration_id"), tgt["filename"]))
     turned = 0
     unmatched = 0
     for tgt in art_series:
@@ -1449,20 +1446,6 @@ def fix_art_series_orientation(cards, state, images_dir):
         candidates = [siblings_by_illustration.get(tgt.get("illustration_id"))] + \
             siblings_by_name.get((_base_name(tgt["name"]), artist), [])
         candidates = [c for c in dict.fromkeys(candidates) if c and (images_dir / c).exists()][:6]
-        fallback = False
-        if not candidates:
-            # Last resort: that artist's cards in the set the Art Series
-            # belongs to (AHOB -> HOB), one per illustration. A match from
-            # here must be much clearer (FALLBACK_MIN_SCORE): the art could
-            # be any of them.
-            parent = (tgt.get("set") or "").lower()
-            parent = parent[1:] if parent.startswith("a") else parent
-            seen = {}
-            for ill, fname in siblings_by_set_artist.get((parent, artist), []):
-                if (images_dir / fname).exists():
-                    seen.setdefault(ill or fname, fname)
-            candidates = list(seen.values())[:12]
-            fallback = True
         if not path.exists() or not candidates:
             unmatched += path.exists()
             continue   # checked once both are downloaded
@@ -1476,10 +1459,6 @@ def fix_art_series_orientation(cards, state, images_dir):
                     if best is None or max(scores.values()) > max(best[1].values()):
                         best = (angle, scores, sibling)
             angle, scores, sibling = best
-            if fallback and max(scores.values()) < FALLBACK_MIN_SCORE:
-                unmatched += 1
-                checked[name] = 0
-                continue
             if angle:
                 rotate_wallpaper(path, angle)
                 turned += 1

@@ -1,0 +1,18 @@
+name: Card turns
+description: Sideways or upside-down card art you turned in Wallwalker (Tray > Tools > Share card turns fills this in).
+title: "Card turns"
+labels: ["rotation-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Wallwalker filled this in from the cards you turned by hand. Submit it as is: a bot reads it.
+        The maintainer's reports are applied directly; other people's become a proposed fix once three different people report the same turn for the same card.
+  - type: textarea
+    id: turns
+    attributes:
+      label: Turns
+      description: "One card per line: id, SET-NUM, face, degrees turned counter-clockwise, name."
+      render: text
+    validations:
+      required: true

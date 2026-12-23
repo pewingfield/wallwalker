@@ -582,3 +582,28 @@ MANUAL_ROTATION_OVERRIDES = {
     "1fea638d": -90,  # Conjurer's Closet (AINR-17, Donato Giancola) - margin 0.25
 }
 
+
+# Turns reported from Wallwalker's tray (Tools > Share card turns) and
+# accepted by the rotation-reports GitHub workflow: the maintainer's own
+# reports directly, other people's once three of them agree. Same keys and
+# values as above, plus 0 for "no turn needed" (removing an entry above).
+# These are newer, checked by eye, so they win over the list above.
+def _load_reported():
+    import json
+    from pathlib import Path
+    try:
+        data = json.loads((Path(__file__).with_name("rotation_overrides.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for key, entry in (data.get("overrides") or {}).items():
+        try:
+            value = int(entry["value"] if isinstance(entry, dict) else entry)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if value in (-90, 0, 90, 180) and len(key) == 8:
+            out[key.lower()] = value
+    return out
+
+
+MANUAL_ROTATION_OVERRIDES = {k: v for k, v in {**MANUAL_ROTATION_OVERRIDES, **_load_reported()}.items() if v}

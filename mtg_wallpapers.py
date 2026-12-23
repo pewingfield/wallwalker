@@ -1403,6 +1403,18 @@ def record_user_rotation(images_dir, filename, angle):
     return data[filename]
 
 
+def drop_user_rotations(images_dir, id_prefixes):
+    """Forget hand turns for these card ids (an override replaced them)."""
+    data = load_user_rotations(images_dir)
+    ids = tuple(i.lower() for i in id_prefixes)
+    keep = {k: v for k, v in data.items() if not k.lower()[:-4].endswith(ids)}
+    if keep != data:
+        path = user_rotations_path(images_dir)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keep, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+
+
 def fix_art_series_orientation(cards, state, images_dir):
     """Check each Art Series wallpaper (once) against its normal
     printing's art and turn it if it's sideways or upside down."""
@@ -2249,15 +2261,21 @@ def main():
     if applied is None:
         applied = dict(MANUAL_ROTATION_OVERRIDES)
     fixed = 0
+    changed_ids = []
     for id_prefix, rotation in MANUAL_ROTATION_OVERRIDES.items():
         if applied.get(id_prefix) == rotation:
             continue
+        changed_ids.append(id_prefix)
         for fp in IMAGES_DIR.glob(f"*{id_prefix}.jpg"):
             try:
                 fp.unlink()
                 fixed += 1
             except Exception as exc:
                 logging.warning("Could not remove %s for rotation fix: %s", fp.name, exc)
+    if changed_ids:
+        # The override now carries the turn: a hand turn of the same card
+        # would be applied on top of it.
+        drop_user_rotations(IMAGES_DIR, changed_ids)
     state["rotation_overrides_applied"] = dict(MANUAL_ROTATION_OVERRIDES)
     save_state(state)
     if fixed:

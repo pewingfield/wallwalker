@@ -239,7 +239,7 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
                                         *["Open on Scryfall", "Never show this card", "Turn left", "Turn right", "Turn upside down"] * 4,
                                         "Set up OpenRGB (fans, RAM, motherboard)...",
                                         "", "Refresh card library", "Stop library refresh",
-                                        "Unblock all cards (0)", "Filter cards...", "Fix lighting conflicts...", "Open wallpaper folder",
+                                        "Unblock all cards (0)", "Filter cards...", "Share card turns (0)...", "Fix lighting conflicts...", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
                                         "Check for updates", "Restart", "Quit"]
     status, rgb, pause = items[0], items[1], items[2]
@@ -276,7 +276,7 @@ def test_tray_clicks_only_enqueue(fake_pystray):
                         *[a for i in range(4) for a in (("card_open", i), ("card_block", i), ("card_turn", i, 90),
                                                          ("card_turn", i, 270), ("card_turn", i, 180))],
                         ("setup_openrgb",),
-                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",), ("fix_conflicts",),
+                        ("library_refresh",), ("library_stop",), ("unblock_all",), ("card_filter",), ("share_turns",), ("fix_conflicts",),
                         ("open_wallpapers",),
                         ("open_config",), ("open_log",), ("update_install",), ("update_review",), ("update_check",),
                         ("restart", "tray"), ("quit",)]
@@ -1488,3 +1488,13 @@ def test_covers_a_monitor_borderless_vs_maximized():
     assert wallwalker.covers_a_monitor((1920, 0, 3840, 1080), mons)       # borderless game, 2nd screen
     assert not wallwalker.covers_a_monitor((-8, -8, 1928, 1040), mons)    # maximized: stops at the taskbar
     assert not wallwalker.covers_a_monitor((100, 100, 900, 700), mons)
+
+
+def test_turns_report_url_prefills_the_form():
+    from urllib.parse import parse_qs, urlparse
+    url = wallwalker.turns_report_url([{"id": "761de504", "card": "AHOB-45", "face": 1, "total": 270,
+                                        "name": "Plains (Summer)"}])
+    q = parse_qs(urlparse(url).query)
+    assert q["template"] == ["rotation-report.yml"] and q["labels"] == ["rotation-report"]
+    assert q["turns"] == ["761de504 AHOB-45 1 270 Plains (Summer)"]
+    assert wallwalker.face_of("Plains (Summer) [AHOB-45] face1 761de504.jpg") == 1

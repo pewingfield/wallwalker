@@ -196,6 +196,14 @@ starts, and restarts; your settings, logs and caches are left alone. Turn
 off automatic installs with `"auto_update": false`, or checking altogether
 with `"update_checks": false`.
 
+**Sideways cards.** Art Series cards are turned the right way up
+automatically where Wallwalker can compare them with the normal printing.
+For the rest, Tray > Current cards > the card > *Turn left / Turn right /
+Turn upside down* fixes your copy, and *Tools > Share card turns* sends
+your fixes to this repo as a prefilled issue. The maintainer's reports are
+applied directly; other people's become a pull request once three people
+agree. They reach everyone in the next signed release.
+
 **Publishing a signed release** (maintainers): create a key once with
 `ssh-keygen -t ed25519 -f ~/.ssh/wallwalker_release -C "Wallwalker releases"`
 (use a passphrase), put the `.pub` line in `release_signing_keys`, then tag

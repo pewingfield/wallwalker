@@ -483,6 +483,30 @@ def card_id(path):
     return m.group("id").lower() if m else None
 
 
+TURNS_PER_REPORT = 60
+
+
+def face_of(path):
+    m = re.search(r" face(\d+) [0-9a-fA-F]{8}\.", Path(path).name)
+    return int(m.group(1)) if m else 0
+
+
+def turns_report_url(entries):
+    """A prefilled GitHub issue (the rotation-report form) listing hand
+    turns, one per line: <id8> <SET-NUM> <face> <total ccw degrees> <name>.
+    The rotation-reports workflow reads it; nothing is sent until the user
+    submits it on GitHub."""
+    from urllib.parse import urlencode
+
+    import updater
+
+    lines = [f"{e['id']} {e['card']} {e.get('face', 0)} {int(e['total']) % 360} {e.get('name', '')}"
+             for e in entries if e.get("id") and e.get("card")]
+    query = urlencode({"template": "rotation-report.yml", "labels": "rotation-report",
+                       "title": f"Card turns ({len(lines)})", "turns": "\n".join(lines)})
+    return f"https://github.com/{updater.REPO}/issues/new?{query}"
+
+
 def scryfall_url(path):
     """The card's page on Scryfall, from the [SET-NUM] in its filename."""
     setnum = card_setnum(path)
@@ -1674,6 +1698,9 @@ def build_tray_icon(state):
             pystray.MenuItem(lambda item: f"Filter cards ({state['cfg'].get('card_filter')})..."
                              if state["cfg"].get("card_filter") else "Filter cards...",
                              lambda icon, item: UI_ACTIONS.put(("card_filter",))),
+            pystray.MenuItem(lambda item: f"Share card turns ({state.get('pending_turns', 0)})...",
+                             lambda icon, item: UI_ACTIONS.put(("share_turns",)),
+                             visible=lambda item: bool(state.get("pending_turns"))),
             pystray.MenuItem("Fix lighting conflicts...", lambda icon, item: UI_ACTIONS.put(("fix_conflicts",))),
             pystray.MenuItem("Open wallpaper folder", lambda icon, item: UI_ACTIONS.put(("open_wallpapers",))),
             pystray.MenuItem("Open config file", lambda icon, item: UI_ACTIONS.put(("open_config",))),
@@ -2917,6 +2944,7 @@ def main():
     state["held"] = lambda: bool(rotator.held)
     state["windows"] = windows          # the tray's "Current cards" reads it (same list, kept in place)
     state["blocked"] = load_host_state().get("blocked_cards") or {}
+    state["pending_turns"] = len(load_host_state().get("pending_turns") or {})
     rotator.library.set_blocked(state["blocked"])
     picker = {"window": None}
     appearance = {"window": None}
@@ -3209,9 +3237,35 @@ def main():
                 return
             # The id and total turn are what a permanent fix in
             # rotation_overrides.py needs (degrees clockwise there).
-            log.info("Turned by hand: %s by %d (total %d counter-clockwise, override value %d) id %s",
-                     path.name, angle, total, (-total) % 360, card_id(path))
+            log.info("Turned by hand: %s by %d (total %d counter-clockwise from the download) id %s",
+                     path.name, angle, total, card_id(path))
+            host_state = load_host_state()
+            pending = host_state.setdefault("pending_turns", {})
+            pending[path.name] = {"id": card_id(path), "card": card_setnum(path), "face": face_of(path),
+                                  "total": total, "name": card_name(path)}
+            save_host_state(host_state)
+            state["pending_turns"] = len(pending)
             w.show(path, getattr(w, "current_companions", ()))
+            if len(pending) == 1:
+                notify("Turned. Tray > Tools > Share card turns sends your fixes to Wallwalker's "
+                       "GitHub so everyone gets them.")
+        elif name == "share_turns":
+            host_state = load_host_state()
+            pending = host_state.get("pending_turns") or {}
+            if not pending:
+                notify("No card turns to share.")
+                return
+            items = list(pending.items())
+            batch, rest = items[:TURNS_PER_REPORT], items[TURNS_PER_REPORT:]
+            import webbrowser
+
+            webbrowser.open(turns_report_url([entry for _, entry in batch]))
+            host_state["pending_turns"] = dict(rest)
+            save_host_state(host_state)
+            state["pending_turns"] = len(rest)
+            log.info("Opened a report for %d card turn(s) (%d left to share)", len(batch), len(rest))
+            notify(f"Review and submit the report in your browser ({len(batch)} card turn(s))."
+                   + (f" {len(rest)} more: share again after." if rest else ""))
         elif name == "card_filter":
             from tkinter import simpledialog
 

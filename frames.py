@@ -659,14 +659,20 @@ def draw_frame(art, info, style, show, area_size, border_color="black", split_co
         out.alpha_composite(tile, (right - iw - ink[0], round((zone_top + zone_bot) / 2 - ih / 2) - ink[1]))
         right -= iw + max(8, credit_h // 3)
     year = mw.print_year(info) if show.get("year", True) else ""
-    if year:
-        yw = credit_font.getbbox(year)[2]
-        _text(out, (right - yw, line2_y), year, credit_font, fill)
     if collector:
         _text(out, (ax, line1_y), collector, credit_font, fill)
+    artist_end = ax
     if show.get("artist") and info.get("artist"):
         credit = ("Illus. " if style in ("retro", "classic") else "") + info["artist"]
         _text(out, (ax, line2_y), credit, credit_font, fill)
+        artist_end = ax + credit_font.getbbox(credit)[2]
+    if year:
+        # Left of middle, where printed cards put the copyright year; after
+        # the artist if the name runs that far.
+        yw = credit_font.getbbox(year)[2]
+        yx = max(ax + round(aw * 0.42), artist_end + max(10, credit_h // 2))
+        if yx + yw <= right:
+            _text(out, (yx, line2_y), year, credit_font, fill)
     return out
 
 

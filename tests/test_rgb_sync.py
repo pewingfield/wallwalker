@@ -713,3 +713,26 @@ def test_openrgb_leave_skips_named_devices():
     assert not ex(dev("Corsair Vengeance RGB DDR5"))
     sync.openrgb_leave = []
     assert sync._exclude_for(False) is None
+
+
+def test_openrgb_keeps_retrying_if_the_reconnect_push_fails(monkeypatch):
+    devices = [_Device(0, "RAM", ["Direct"])]
+    backend = _openrgb_with(monkeypatch, devices)
+    monkeypatch.setattr(backend, "RETRY_DELAYS", (0.01,))
+    assert backend.start()
+    fails = {"n": 2}
+
+    def flaky(color):
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            raise ConnectionResetError("dropped")
+        devices[0].pushed.append(color)
+
+    devices[0].set_color = flaky
+    backend.push((1, 2, 3))            # lost; the first reconnect's re-push is lost too
+    import time as _t
+    deadline = _t.time() + 3
+    while _t.time() < deadline and not (backend.client is not None and devices[0].pushed and devices[0].pushed[-1] == (1, 2, 3)):
+        _t.sleep(0.02)
+    assert backend.client is not None and devices[0].pushed[-1] == (1, 2, 3)
+    backend.stop()

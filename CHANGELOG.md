@@ -10,6 +10,7 @@ Each release's notes on GitHub come from its section here.
   - When no printing with the same name exists, the artist's cards in the parent set (AHOB for The Hobbit art cards, HOB) are compared, accepting only a clear match. Wallwalker's log counts any that are still left without a match.
 - **Turn a card by hand.** Tray > Current cards > the card > Turn left / Turn right / Turn upside down turns the wallpaper file at once, the automatic check leaves it alone afterwards, and the turn is redone if the file is ever downloaded again. The log records each turn with the card's id.
 - **Set code and rarity letter.** Appearance > "Set shown as" picks the set symbol, its code (FRA, TRK) or both; "Rarity letter" adds C, U, R, M (L for basic lands, S/B/T for special rarities), in the rarity's color.
+- **OpenRGB stays connected after a rough reconnect.** If the connection dropped again right after reconnecting (while re-sending the color), Wallwalker stopped trying, leaving the RAM on its last color and the motherboard and fans on their own effect until RGB sync was toggled. It now keeps retrying.
 - **Planeswalker loyalty and battle defense badges.** Loyalty is drawn in the planeswalker's crest shape and defense in the battle shield, instead of the square box.
 
 ## 1.0.22

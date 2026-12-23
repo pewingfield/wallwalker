@@ -266,15 +266,24 @@ class OpenRGBBackend:
                     if self.start():
                         if self._retry_stop.is_set():   # sync was turned off meanwhile
                             self.stop()
-                        else:
-                            log.info("OpenRGB: reconnected")
-                            # Put back what the devices were showing: claiming
-                            # them again resets their mode, and nothing else
-                            # re-sends a color while matching Synapse or
-                            # between cards.
-                            if self._last_pushed is not None:
+                            return
+                        log.info("OpenRGB: reconnected")
+                        # Put back what the devices were showing: claiming
+                        # them again resets their mode, and nothing else
+                        # re-sends a color while matching Synapse or
+                        # between cards.
+                        if self._last_pushed is not None:
+                            self._in_retry = True
+                            try:
                                 self.push(self._last_pushed)
-                        return
+                            finally:
+                                self._in_retry = False
+                        if self.client is not None:
+                            return
+                        # That push lost the connection again: this thread
+                        # keeps trying (a new one can't start while it runs).
+                        attempt = 0
+                        continue
                 except Exception:
                     log.debug("OpenRGB: reconnect attempt failed", exc_info=True)
                 if self.status == self.STATUS_NOT_SET_UP:
@@ -294,7 +303,8 @@ class OpenRGBBackend:
         self._saved_colors = {}
         self._targets = {}
         self.status = "reconnecting"
-        self.retry_in_background()
+        if not getattr(self, "_in_retry", False):
+            self.retry_in_background()
 
     _last_pushed = None
     _zones_logged = {}

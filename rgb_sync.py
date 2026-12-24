@@ -391,20 +391,18 @@ class OpenRGBBackend:
         """Turn the claimed devices' lights off: a known, predictable result
         when there's no off profile, instead of whatever OpenRGB read back.
         Only the devices Wallwalker claimed are touched (never the ones left
-        to Synapse). A device with an "Off" mode gets it; the rest stay in
-        the direct/static mode sync used, set to black."""
+        to Synapse): set to black in the direct/static mode sync used."""
         black = RGBColor(0, 0, 0)
         turned = 0
         for device in self.client.devices:
             if device.id not in self._targets:
                 continue
             try:
-                off = next((m for m in device.modes if m.name.lower() == "off"), None)
-                if off is not None:
-                    device.set_mode(off)
-                else:
-                    device.set_mode(self._targets[device.id])
-                    device.set_color(black)
+                # Black in the mode sync was already using, not the device's
+                # "Off" mode: switching an MSI board to Off and later back to
+                # Static left it on its own spectrum cycle, ignoring colors.
+                device.set_mode(self._targets[device.id])
+                device.set_color(black)
                 turned += 1
             except Exception as exc:
                 log.debug("OpenRGB: couldn't turn off %s: %s", device.name, exc)
@@ -872,7 +870,13 @@ class RgbSync:
                         self.openrgb.push(self._last_rgb)
                 else:
                     log.info("RGB sync: fullscreen app gone - taking the OpenRGB devices back")
-                    if not self.openrgb.start() and getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP:
+                    if self.openrgb.start():
+                        # Claiming resets the devices' mode; show the current
+                        # card now rather than at the next card change.
+                        last = getattr(self, "_last_rgb", None)
+                        if last:
+                            self.openrgb.push(last)
+                    elif getattr(self.openrgb, "status", "") != OpenRGBBackend.STATUS_NOT_SET_UP:
                         retry = getattr(self.openrgb, "retry_in_background", None)
                         if retry:
                             retry()

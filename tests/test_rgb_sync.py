@@ -336,7 +336,7 @@ def test_openrgb_release_turns_lights_off_when_profile_missing(monkeypatch):
     backend.client.load_profile = lambda name: pytest.fail("should not load a missing profile")
     backend.stop()
     assert ram.mode_calls[-1] == "direct" and ram.pushed[-1] == (0, 0, 0)
-    assert board.mode_calls[-1].name == "Off"
+    assert board.mode_calls[-1] == "static" and board.pushed[-1] == (0, 0, 0)   # black, not the "Off" mode
 
 
 def test_openrgb_release_restore_option(monkeypatch):

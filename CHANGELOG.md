@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.28
+
+- **Motherboard and fans come back after a game.** Going dark for a fullscreen game switched devices with an "Off" mode (the MSI board) into it; switching back to Static afterwards left the board on its own spectrum cycle, ignoring every color sent. Devices now go dark by showing black in the mode sync already uses, so nothing changes mode. Coming back from the game also shows the current card right away instead of at the next card change.
+
 ## 1.0.27
 
 - **Set code shown once, on the artist's line.** With "Set shown as: Symbol and code" the code appeared twice (in its own line with the rarity letter, and again after the artist). The rarity and set code now sit on the artist's line right after the symbol ("- Yongjae Choi [symbol] U • M19"), once.

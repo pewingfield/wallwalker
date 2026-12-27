@@ -829,7 +829,10 @@ def render_mana_cost_row(mana_cost, pip_size):
     if not group_rows:
         return None
 
-    group_gap = MANA_PIP_GAP_PX * 3
+    # Between the halves, the same "//" the name uses ("Fire // Ice").
+    sep = _mana_separator(pip_size) if len(group_rows) > 1 else None
+    pad = max(MANA_PIP_GAP_PX * 2, pip_size // 5)
+    group_gap = (sep.width + 2 * pad) if sep else MANA_PIP_GAP_PX * 3
     total_w = sum(sum(p.width for p in grp) + MANA_PIP_GAP_PX * (len(grp) - 1) for grp in group_rows)
     total_w += group_gap * (len(group_rows) - 1)
     row = Image.new("RGBA", (total_w, pip_size), (0, 0, 0, 0))
@@ -839,8 +842,24 @@ def render_mana_cost_row(mana_cost, pip_size):
             row.paste(p, (x, 0), p)
             x += p.width + MANA_PIP_GAP_PX
         if gi < len(group_rows) - 1:
-            x += group_gap - MANA_PIP_GAP_PX
+            x -= MANA_PIP_GAP_PX
+            if sep:
+                row.alpha_composite(sep, (x + pad, (pip_size - sep.height) // 2))
+            x += group_gap
     return row
+
+
+def _mana_separator(pip_size):
+    """"//" sized to sit between two rows of pips, white with a dark edge so
+    it reads on any background."""
+    font = _bold_font(max(8, round(pip_size * 0.8)))
+    l, t, r, b = font.getbbox("//")
+    edge = max(1, pip_size // 14)
+    w, h = r - l + 2 * edge, b - t + 2 * edge
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((edge - l, edge - t), "//", font=font, fill=(255, 255, 255, 240),
+                            stroke_width=edge, stroke_fill=(0, 0, 0, 200))
+    return im
 
 
 def _load_scryfall_set_info():

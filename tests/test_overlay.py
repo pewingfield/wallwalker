@@ -85,3 +85,11 @@ def test_display_set_code_parent(monkeypatch):
     assert m.display_set_code({"set": "pori"}, True) == "ORI"
     assert m.display_set_code({"set": "m19"}, True) == "M19"
     assert m.collector_text({"set": "ahob", "rarity": "common", "released": "2026-01-01"}, "auto", True) == "C \u2022 HOB"
+
+
+def test_split_mana_cost_has_separator():
+    import mtg_wallpapers as m
+    one = m.render_mana_cost_row("{1}{R}", 30)
+    split = m.render_mana_cost_row("{1}{R} // {1}{U}", 30)
+    sep = m._mana_separator(30)
+    assert split.width > 2 * one.width + sep.width

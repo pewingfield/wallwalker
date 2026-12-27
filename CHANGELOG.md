@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.29
+
+- **Split cards show "//" between the two mana costs**, matching the name ("Fire // Ice": {1}{R} // {1}{U}). Adventure and other two-part cards that share one image get it too.
+
 ## 1.0.28
 
 - **Motherboard and fans come back after a game.** Going dark for a fullscreen game switched devices with an "Off" mode (the MSI board) into it; switching back to Static afterwards left the board on its own spectrum cycle, ignoring every color sent. Devices now go dark by showing black in the mode sync already uses, so nothing changes mode. Coming back from the game also shows the current card right away instead of at the next card change.

@@ -287,6 +287,8 @@ wallwalker show "Insectile Aberration" --monitor 1   # a back face, by name
 wallwalker show "Shock" --next                       # queue for the next change
 wallwalker resume                                    # release holds / unpause
 wallwalker skip
+wallwalker turn left --monitor 2                   # turn the card on monitor 2 (left, right or 180)
+wallwalker tray                                    # bring back a tray icon Windows has dropped
 wallwalker                                           # start it, if it isn't running
 ```
 

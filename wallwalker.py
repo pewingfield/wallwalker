@@ -1003,8 +1003,14 @@ def resolve_request(req, library, monitor_count):
     in the library and should be fetched from Scryfall.
     Raises ValueError with a readable message for anything unusable."""
     action = req.get("action", "show")
-    if action in ("resume", "skip"):
+    if action in ("resume", "skip", "tray"):
         return (action,)
+    if action == "turn":
+        angle = {"left": 90, "right": 270, "180": 180, "upside-down": 180}.get(str(req.get("direction")).lower())
+        if angle is None:
+            raise ValueError("turn needs left, right or 180")
+        target, _, _ = _request_placement(req, monitor_count)
+        return ("turn", list(range(monitor_count)) if target == "all" else [target], angle)
     if action != "show":
         raise ValueError(f"unknown action {action!r}")
     if req.get("file"):
@@ -1295,6 +1301,10 @@ def cli(argv):
     find.add_argument("--limit", type=int, default=25)
     sub.add_parser("resume", help="release held monitors and unpause")
     sub.add_parser("skip", help="advance every monitor now")
+    turn = sub.add_parser("turn", help="turn the card on a monitor (like Tray > Current cards > Turn ...)")
+    turn.add_argument("direction", choices=["left", "right", "180"])
+    turn.add_argument("--monitor", default="1", help="1..N, numbered left to right (default 1), or all")
+    sub.add_parser("tray", help="show the tray icon again if it has gone missing")
     args = ap.parse_args(argv)
 
     if args.cmd == "find":
@@ -1312,6 +1322,8 @@ def cli(argv):
         req = {"action": "show", "card": args.card, "set": args.set, "file": args.file, "face": args.face,
                "monitor": args.monitor, "when": "next" if args.next else "now", "hold": args.hold}
         req = {k: v for k, v in req.items() if v not in (None, False)}
+    elif args.cmd == "turn":
+        req = {"action": "turn", "direction": args.direction, "monitor": args.monitor}
     else:
         req = {"action": args.cmd}
     path = write_request(req)
@@ -2905,7 +2917,7 @@ class AppearanceWindow:
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("show", "find", "resume", "skip"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("show", "find", "resume", "skip", "turn", "tray"):
         return cli(sys.argv[1:])
     import tkinter as tk
 
@@ -3645,6 +3657,17 @@ def main():
                         log.info("Rotation resumed (request)")
                     elif resolved[0] == "skip":
                         rotator.skip()
+                    elif resolved[0] == "turn":
+                        for index in resolved[1]:
+                            UI_ACTIONS.put(("card_turn", index, resolved[2]))
+                    elif resolved[0] == "tray":
+                        icon = tray.get("icon")
+                        if icon is not None:
+                            # Re-adding it fixes an icon Windows dropped from
+                            # the notification area.
+                            icon.visible = False
+                            icon.visible = True
+                            log.info("Tray icon shown again (request)")
                     elif resolved[0] == "fetch":
                         info, target, when, hold = resolved[1:]
                         log.info("%r isn't in the library - fetching it from Scryfall", info["name"])

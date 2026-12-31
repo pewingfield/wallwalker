@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.30
+
+- **`wallwalker turn left|right|180 [--monitor N]`** turns a card from the command line, the same as Tray > Current cards > Turn (shared turns included).
+- **`wallwalker tray`** puts the tray icon back if Windows has dropped it from the notification area while Wallwalker keeps running.
+
 ## 1.0.29
 
 - **Split cards show "//" between the two mana costs**, matching the name ("Fire // Ice": {1}{R} // {1}{U}). Adventure and other two-part cards that share one image get it too.

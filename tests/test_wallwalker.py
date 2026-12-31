@@ -1498,3 +1498,12 @@ def test_turns_report_url_prefills_the_form():
     assert q["template"] == ["rotation-report.yml"] and q["labels"] == ["rotation-report"]
     assert q["turns"] == ["761de504 AHOB-45 1 270 Plains (Summer)"]
     assert wallwalker.face_of("Plains (Summer) [AHOB-45] face1 761de504.jpg") == 1
+
+
+def test_turn_and_tray_requests():
+    assert wallwalker.resolve_request({"action": "turn", "direction": "left", "monitor": "2"}, None, 2) == ("turn", [1], 90)
+    assert wallwalker.resolve_request({"action": "turn", "direction": "180", "monitor": "all"}, None, 2) == ("turn", [0, 1], 180)
+    assert wallwalker.resolve_request({"action": "tray"}, None, 2) == ("tray",)
+    import pytest
+    with pytest.raises(ValueError):
+        wallwalker.resolve_request({"action": "turn", "direction": "sideways"}, None, 2)

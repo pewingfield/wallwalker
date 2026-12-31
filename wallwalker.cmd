@@ -1,5 +1,5 @@
 @echo off
-REM wallwalker [show|find|resume|skip ...] - control the running Wallwalker.
+REM wallwalker [show|find|resume|skip|turn|tray ...] - control the running Wallwalker.
 REM With no arguments it starts Wallwalker (if it is not already running).
 REM Wallwalker puts this folder on your user PATH, so this works from any
 REM terminal.

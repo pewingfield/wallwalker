@@ -5,7 +5,7 @@ Each release's notes on GitHub come from its section here.
 ## 1.0.30
 
 - **`wallwalker turn left|right|180 [--monitor N]`** turns a card from the command line, the same as Tray > Current cards > Turn (shared turns included).
-- **`wallwalker tray`** puts the tray icon back if Windows has dropped it from the notification area while Wallwalker keeps running.
+- **The tray icon comes back by itself.** It once vanished while Wallwalker kept running; if the icon's loop ever stops, that's now logged and the icon recreated. `wallwalker tray` also re-adds it by hand if Windows drops it from the notification area.
 
 ## 1.0.29
 

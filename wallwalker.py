@@ -3006,24 +3006,32 @@ def main():
         log.info("Library mode: %s", library_dir(cfg))
 
     tray = {"icon": None, "light": taskbar_is_light()}
+    stopping = {"done": False}
 
     def run_tray():
         # Built here, not on the Tkinter thread: the first run may have to
-        # download the Mana font, and startup shouldn't wait on that.
-        try:
-            icon = build_tray_icon(state)
-        except Exception:
-            log.exception("Could not create the tray icon")
-            return
-        tray["icon"] = icon
-        icon.run()
+        # download the Mana font, and startup shouldn't wait on that. If the
+        # icon's message loop ever ends while Wallwalker keeps running (the
+        # icon silently vanished once), it's logged and the icon rebuilt.
+        delay = 5
+        while not stopping["done"]:
+            try:
+                icon = build_tray_icon(state)
+                tray["icon"] = icon
+                icon.run()
+            except Exception:
+                log.exception("Tray icon failed")
+            if stopping["done"]:
+                return
+            log.warning("The tray icon stopped - recreating it in %ds", delay)
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
 
     if _HAS_PYSTRAY:
         threading.Thread(target=run_tray, daemon=True, name="tray").start()
     else:
         log.warning("pystray not installed - no tray icon (pip install -r requirements-host.txt)")
 
-    stopping = {"done": False}
     locals_holder = {}
 
     def shutdown(restarting=False):

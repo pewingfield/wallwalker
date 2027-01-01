@@ -1191,29 +1191,56 @@ def covers_a_monitor(rect, monitors):
                and bottom >= m["top"] + m["height"] for m in monitors)
 
 
-def fullscreen_app_active(monitors):
-    """(active, why). Windows' own check first (what holds notifications
-    back during games: exclusive fullscreen, 'busy', presentations), then
-    a borderless-fullscreen check, which Windows' doesn't always catch."""
+# Windows' "busy" state on its own is weak evidence: it also flickers on
+# for a few seconds outside games (and stayed on ~40 s while Fortnite was
+# closing), so it has to hold this long before the lights hand over.
+# Exclusive fullscreen, presentations and a window covering a whole
+# monitor count after the normal few seconds.
+QUNS_BUSY = 2
+WEAK_FULLSCREEN_HOLD = 60.0
+FULLSCREEN_HOLD = 3.0
+
+
+def fullscreen_hold(why):
+    return WEAK_FULLSCREEN_HOLD if why == f"notification state {QUNS_BUSY}" else FULLSCREEN_HOLD
+
+
+def foreground_window_info():
+    """(class name, (left, top, right, bottom)) of the foreground window,
+    or None."""
     if sys.platform != "win32":
-        return False, ""
-    state = ctypes.c_int(0)
-    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 \
-            and state.value in QUNS_FULLSCREEN:
-        return True, f"notification state {state.value}"
+        return None
+    from ctypes import wintypes
+
     user32 = _user32()
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
-        return False, ""
+        return None
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(hwnd, buf, 256)
-    if buf.value in SHELL_CLASSES:
-        return False, ""
-    from ctypes import wintypes
-
     r = wintypes.RECT()
-    if user32.GetWindowRect(hwnd, ctypes.byref(r)) and covers_a_monitor((r.left, r.top, r.right, r.bottom), monitors):
-        return True, f"borderless window ({buf.value})"
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return buf.value, None
+    return buf.value, (r.left, r.top, r.right, r.bottom)
+
+
+def fullscreen_app_active(monitors, foreground=None):
+    """(active, why). Strong signs first - exclusive fullscreen or a
+    presentation (Windows' own notification check), or the foreground
+    window covering a whole monitor (borderless games, which Windows
+    doesn't always flag) - then Windows' weaker "busy" state."""
+    if sys.platform != "win32":
+        return False, ""
+    state = ctypes.c_int(0)
+    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+        state.value = 0
+    if state.value in QUNS_FULLSCREEN and state.value != QUNS_BUSY:
+        return True, f"notification state {state.value}"
+    fg = foreground if foreground is not None else foreground_window_info()
+    if fg and fg[0] not in SHELL_CLASSES and fg[1] and covers_a_monitor(fg[1], monitors):
+        return True, f"borderless window ({fg[0]})"
+    if state.value == QUNS_BUSY:
+        return True, f"notification state {QUNS_BUSY}"
     return False, ""
 
 
@@ -1225,13 +1252,13 @@ class Debounce:
         self.hold, self.value = hold, value
         self._since = None
 
-    def feed(self, raw, now):
+    def feed(self, raw, now, hold=None):
         if raw == self.value:
             self._since = None
             return None
         if self._since is None:
             self._since = now
-        if now - self._since >= self.hold:
+        if now - self._since >= (self.hold if hold is None else hold):
             self.value, self._since = raw, None
             return raw
         return None
@@ -3779,21 +3806,36 @@ def main():
     def watch_fullscreen():
         # Games (and anything else fullscreen) get the OpenRGB devices while
         # they have focus - see RgbSync.set_paused.
-        gate = Debounce(hold=3.0)
+        gate = Debounce(hold=FULLSCREEN_HOLD)
         warned = False
         why = ""
+        seen_class = None
         while not stopping["done"]:
             time.sleep(1)
             raw = False
+            detail = ""
             if state["cfg"].get("rgb_pause_fullscreen", True):
                 try:
-                    raw, detail = fullscreen_app_active([win.monitor for win in state["windows"]])
+                    monitors = [win.monitor for win in state["windows"]]
+                    fg = foreground_window_info()
+                    raw, detail = fullscreen_app_active(monitors, fg)
                     why = detail or why
+                    if fg and fg[0] != seen_class:
+                        # Once per newly focused app: a big window that
+                        # didn't count as fullscreen, with the numbers that
+                        # show why (e.g. a game a few pixels short of the
+                        # monitor edges).
+                        seen_class = fg[0]
+                        if not detail.startswith("borderless") and fg[1] and fg[0] not in SHELL_CLASSES \
+                                and any((fg[1][2] - fg[1][0]) >= 0.9 * m["width"] and
+                                        (fg[1][3] - fg[1][1]) >= 0.9 * m["height"] for m in monitors):
+                            log.info("Foreground %s at %s isn't counted as fullscreen (monitors: %s)", fg[0],
+                                     fg[1], [(m["left"], m["top"], m["width"], m["height"]) for m in monitors])
                 except Exception:
                     if not warned:
                         log.warning("Fullscreen check failed", exc_info=True)
                         warned = True
-            flipped = gate.feed(raw, time.monotonic())
+            flipped = gate.feed(raw, time.monotonic(), fullscreen_hold(detail) if raw else None)
             if flipped is not None:
                 log.info("Fullscreen app %s%s", "detected" if flipped else "gone",
                          f" ({why})" if flipped and why else "")

@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.33
+
+- **No more going dark on the way out of a game.** Windows' "busy" signal on its own flickers on for a few seconds outside games, and stayed on for about 40 seconds while Fortnite was closing, which turned the fans and RAM off just as you left. On its own it now has to hold for a minute. A game covering a whole monitor (borderless, like Fortnite), exclusive fullscreen and presentations still hand over after 3 seconds.
+- When a newly focused window is nearly monitor-sized but isn't counted as fullscreen, the log says so once with its size, to track down games that don't get detected.
+
 ## 1.0.32
 
 - **Razer comes back by itself after Synapse drops out.** When Synapse's Chroma service stops answering (it did for about 40 seconds after leaving a game), Wallwalker now notices within a few seconds from the missed heartbeats and keeps reopening the session every 3 seconds, then resends the card color. Before, it waited for the next card change, so the Razer gear sat on Synapse's default for up to a minute.

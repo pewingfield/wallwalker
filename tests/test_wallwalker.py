@@ -1483,6 +1483,21 @@ def test_debounce_ignores_a_quick_alt_tab():
     assert d.feed(False, 10.0) is False
 
 
+def test_windows_busy_state_alone_must_hold_longer():
+    # "Busy" (state 2) flickered on for 4-10 s outside games and for ~40 s
+    # while Fortnite closed; it now needs a minute. Strong signs keep 3 s.
+    assert wallwalker.fullscreen_hold("notification state 2") == wallwalker.WEAK_FULLSCREEN_HOLD == 60.0
+    assert wallwalker.fullscreen_hold("notification state 3") == 3.0
+    assert wallwalker.fullscreen_hold("borderless window (UnrealWindow)") == 3.0
+    d = wallwalker.Debounce(hold=3.0)
+    weak = wallwalker.fullscreen_hold("notification state 2")
+    assert d.feed(True, 0.0, weak) is None
+    assert d.feed(True, 40.0, weak) is None     # the 40 s blip on quitting: still nothing
+    assert d.feed(False, 41.0) is None
+    assert d.feed(True, 50.0, weak) is None
+    assert d.feed(True, 110.0, weak) is True    # a real minute
+
+
 def test_covers_a_monitor_borderless_vs_maximized():
     mons = [{"left": 0, "top": 0, "width": 1920, "height": 1080},
             {"left": 1920, "top": 0, "width": 1920, "height": 1080}]

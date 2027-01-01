@@ -241,7 +241,8 @@ def test_tray_menu_items_and_checked_state(fake_pystray):
                                         "", "Refresh card library", "Stop library refresh",
                                         "Unblock all cards (0)", "Filter cards...", "Share card turns (0)...", "Fix lighting conflicts...", "Open wallpaper folder",
                                         "Open config file", "Open log file", "Install update", "What's new...",
-                                        "Check for updates", "Restart", "Quit"]
+                                        "Check for updates", "Restart", "Quit",
+                                        f"About: v{wallwalker.__version__}"]
     status, rgb, pause = items[0], items[1], items[2]
     assert status.enabled is False
     assert rgb.checked(None) is False and pause.checked(None) is False

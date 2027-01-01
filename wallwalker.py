@@ -1669,6 +1669,13 @@ def _current_card_item(state, index):
         visible=lambda item: current_card_label(state, index) != "")
 
 
+def open_release_page(version=None):
+    """Open this version's release notes on GitHub (the About item)."""
+    import webbrowser
+    from updater import REPO
+    webbrowser.open(f"https://github.com/{REPO}/releases/tag/v{version or __version__}")
+
+
 def build_tray_icon(state):
     """state is main()'s shared dict. The checked= callables read it fresh
     every time the menu opens; clicks only enqueue onto UI_ACTIONS."""
@@ -1731,6 +1738,8 @@ def build_tray_icon(state):
         pystray.MenuItem("Check for updates", lambda icon, item: UI_ACTIONS.put(("update_check",))),
         pystray.MenuItem("Restart", lambda icon, item: UI_ACTIONS.put(("restart", "tray"))),
         pystray.MenuItem("Quit", lambda icon, item: (UI_ACTIONS.put(("quit",)), icon.stop())),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem(f"About: v{__version__}", lambda icon, item: open_release_page()),
     )
     image = planeswalker_icon_image(64, light_background=taskbar_is_light())
     return tray_icon_class()("mtg_wallpapers", image, f"{WINDOW_TITLE} v{__version__}", menu)

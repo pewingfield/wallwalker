@@ -2,6 +2,11 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.31
+
+- **About item in the tray menu.** The bottom of the right-click menu shows the running version ("About: v1.0.31"); clicking it opens that release's notes on GitHub. Hovering the icon also shows the version.
+- Includes the first shared card turn (Squall, SeeD Mercenary, AFIN-47).
+
 ## 1.0.30
 
 - **`wallwalker turn left|right|180 [--monitor N]`** turns a card from the command line, the same as Tray > Current cards > Turn (shared turns included).

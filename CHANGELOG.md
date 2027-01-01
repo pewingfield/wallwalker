@@ -2,6 +2,10 @@
 
 Each release's notes on GitHub come from its section here.
 
+## 1.0.32
+
+- **Razer comes back by itself after Synapse drops out.** When Synapse's Chroma service stops answering (it did for about 40 seconds after leaving a game), Wallwalker now notices within a few seconds from the missed heartbeats and keeps reopening the session every 3 seconds, then resends the card color. Before, it waited for the next card change, so the Razer gear sat on Synapse's default for up to a minute.
+
 ## 1.0.31
 
 - **About item in the tray menu.** The bottom of the right-click menu shows the running version ("About: v1.0.31"); clicking it opens that release's notes on GitHub. Hovering the icon also shows the version.

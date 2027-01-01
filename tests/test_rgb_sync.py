@@ -153,12 +153,46 @@ def test_razer_reopens_a_lost_session(monkeypatch):
     monkeypatch.setattr(backend, "_request", fake_request)
     monkeypatch.setattr(backend, "_start_heartbeat", lambda: None)
     monkeypatch.setattr(backend, "SESSION_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(backend, "_reconnect_in_background", lambda: None)
     assert backend.start()
     alive["uri"] = "gone"                 # Synapse dropped the session
     backend.push((1, 2, 3))
     assert backend.session_uri is None and backend.status == "reconnecting"
     backend.push((1, 2, 3))               # reopens straight away
     assert len(sessions) == 2 and backend.session_uri == sessions[1] and backend.status == "connected"
+
+
+def test_razer_reconnects_in_the_background_without_waiting_for_a_card(monkeypatch):
+    # Synapse's SDK service refused connections for ~40 s after a game; the
+    # session used to come back only at the next card change.
+    up = {"ok": False}
+    opened = []
+
+    def fake_request(url, payload, method="POST"):
+        if not up["ok"]:
+            raise OSError("[WinError 10061] No connection could be made")
+        if url.endswith("/razer/chromasdk"):
+            opened.append(url)
+            return {"uri": "http://localhost:55600/chromasdk"}
+        return {"result": 0}
+
+    backend = rgb_sync.RazerChromaBackend()
+    monkeypatch.setattr(backend, "_request", fake_request)
+    monkeypatch.setattr(backend, "_start_heartbeat", lambda: None)
+    monkeypatch.setattr(backend, "RECONNECT_EVERY", 0.01)
+    backend.session_uri = "http://localhost:55555/chromasdk"
+    backend.push((1, 2, 3))               # everything refused: session lost
+    assert backend.session_uri is None and backend.status == "reconnecting"
+    time.sleep(0.05)
+    assert backend.session_uri is None    # still down, still trying
+    up["ok"] = True
+    for _ in range(100):
+        if backend.session_uri:
+            break
+        time.sleep(0.01)
+    assert backend.session_uri == "http://localhost:55600/chromasdk" and backend.status == "connected"
+    assert len(opened) == 1
+    backend.stop()
 
 
 def test_razer_start_without_synapse_is_harmless(monkeypatch):

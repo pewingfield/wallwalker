@@ -483,6 +483,7 @@ class RazerChromaBackend:
         self._ready_at = 0.0
         self._logged_results = False
         self._reopen_after = None   # set while a lost session waits to be reopened
+        self._reconnecting = None   # the background reopen thread, while it runs
         self._last_effect = None    # the last static effect pushed, for resends
         # Where detach() leaves the live session's URI for the restarted
         # app to adopt (set by wallwalker; None disables the handoff).
@@ -542,15 +543,16 @@ class RazerChromaBackend:
         log.info("Razer Chroma: took over the previous session at %s", uri)
         return True
 
-    def start(self):
+    def start(self, quiet=False):
         if self._adopt_handoff():
             return True
         try:
             resp = self._request(f"{self.base_url}/razer/chromasdk", self.APP_INFO)
             self.session_uri = resp.get("uri")
         except Exception as exc:
-            log.warning("Could not reach the Razer Chroma SDK service (%s) - "
-                        "is Synapse 3 running with Chroma Connect enabled?", exc)
+            (log.debug if quiet else log.warning)(
+                "Could not reach the Razer Chroma SDK service (%s) - "
+                "is Synapse 3 running with Chroma Connect enabled?", exc)
             self.session_uri = None
             self.status = "Synapse not reachable"
             return False
@@ -580,11 +582,23 @@ class RazerChromaBackend:
         resends = list(self.RESEND_AFTER_OPEN)
 
         def loop():
+            misses = 0
             while not self._heartbeat_stop.wait(1.0):
+                if uri != self.session_uri:
+                    return   # a newer session has its own heartbeat
                 try:
                     self._request(f"{uri}/heartbeat", {}, method="PUT")
+                    misses = 0
                 except Exception as exc:
+                    misses += 1
                     log.debug("Razer heartbeat failed: %s", exc)
+                    if misses >= self.HEARTBEAT_MISSES:
+                        # Synapse's SDK service went away (it restarts its
+                        # Chroma server after some games): reopen now rather
+                        # than at the next card, up to a minute later.
+                        log.warning("Razer Chroma: session lost (%s) - reopening", exc)
+                        self._session_lost()
+                        return
                 if resends and time.monotonic() - opened >= resends[0]:
                     resends.pop(0)
                     self._resend(uri)
@@ -605,6 +619,38 @@ class RazerChromaBackend:
                 log.debug("Razer resend to %s failed: %s", endpoint, exc)
 
     REOPEN_SECONDS = 10
+    HEARTBEAT_MISSES = 3        # consecutive failed heartbeats = session gone
+    RECONNECT_EVERY = 3         # seconds between background reopen attempts
+    RECONNECT_FOR = 300         # ...for this long, then the next push tries again
+
+    def _session_lost(self):
+        self._drop_session()
+        self._reopen_after = time.monotonic()
+        self.status = "reconnecting"
+        self._reconnect_in_background()
+
+    def _reconnect_in_background(self):
+        """Reopen a lost session every few seconds until Synapse answers.
+        The new session's heartbeat resends the last color (RESEND_AFTER_OPEN),
+        so the card color comes back without waiting for the next card."""
+        if self._reconnecting is not None and self._reconnecting.is_alive():
+            return
+
+        def run():
+            deadline = time.monotonic() + self.RECONNECT_FOR
+            try:
+                while time.monotonic() < deadline:
+                    time.sleep(self.RECONNECT_EVERY)
+                    if self.session_uri or self._reopen_after is None:
+                        return   # reopened elsewhere, or stopped/detached
+                    if self.start(quiet=True):
+                        self._reopen_after = None
+                        return
+            finally:
+                self._reconnecting = None
+
+        self._reconnecting = threading.Thread(target=run, daemon=True, name="razer_reconnect")
+        self._reconnecting.start()
 
     def push(self, rgb):
         if not self.session_uri:
@@ -612,6 +658,8 @@ class RazerChromaBackend:
             # app) gets reopened - not left dead until RGB sync is toggled.
             if self._reopen_after is None or time.monotonic() < self._reopen_after:
                 return
+            if self._reconnecting is not None and self._reconnecting.is_alive():
+                return   # the background reopen has it
             self._reopen_after = time.monotonic() + self.REOPEN_SECONDS
             if not self.start():
                 return
@@ -636,9 +684,7 @@ class RazerChromaBackend:
             # Nothing answered: the session is gone. Drop it and reopen on a
             # later push.
             log.warning("Razer Chroma: session lost (%s) - reopening", next(iter(results.values())))
-            self._drop_session()
-            self._reopen_after = time.monotonic()
-            self.status = "reconnecting"
+            self._session_lost()
             return
         if not self._logged_results:
             # Once per session: Synapse's per-device answer. {"result": 0} is
